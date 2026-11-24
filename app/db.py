@@ -1,12 +1,14 @@
 # app/db.py
-"""Acceso a PostgreSQL con SQLAlchemy async: tabla quotes, save_quote y get_quote."""
+"""Acceso a PostgreSQL con SQLAlchemy async: cotizaciones y fragmentos de políticas (pgvector)."""
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 
-from sqlalchemy import DateTime, Integer, Numeric, String
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import DateTime, Index, Integer, Numeric, String, Text, delete, select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -16,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.config import get_settings
+from app.llm import EMBEDDING_DIMENSIONS
 from app.quoting import Quote
 
 QUOTE_VALIDITY = timedelta(hours=48)
@@ -46,6 +49,41 @@ class QuoteRecord(Base):
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     currency: Mapped[str] = mapped_column(String(3))
     delivery_days: Mapped[int] = mapped_column(Integer)
+
+
+class PolicyChunk(Base):
+    """Fragmento de una política (una sección) con su embedding.
+
+    document_hash es el hash del documento completo: si no cambió, la ingesta no
+    vuelve a embeber sus fragmentos.
+    """
+
+    __tablename__ = "policy_chunks"
+    __table_args__ = (
+        Index(
+            "ix_policy_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document: Mapped[str] = mapped_column(String(100), index=True)
+    section: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text)
+    document_hash: Mapped[str] = mapped_column(String(64))
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    """Fragmento recuperado y su similitud coseno con la pregunta (1 = idéntico)."""
+
+    document: str
+    section: str
+    content: str
+    similarity: float
 
 
 @lru_cache
@@ -102,3 +140,43 @@ async def get_quote(quote_id: uuid.UUID) -> QuoteRecord | None:
     """Devuelve la cotización guardada con ese id, o None si no existe."""
     async with _session() as session:
         return await session.get(QuoteRecord, quote_id)
+
+
+async def search_chunks(vector: list[float], *, limit: int) -> list[RetrievedChunk]:
+    """Devuelve los fragmentos más parecidos al vector, del más al menos similar."""
+    distance = PolicyChunk.embedding.cosine_distance(vector)
+    statement = (
+        select(PolicyChunk.document, PolicyChunk.section, PolicyChunk.content, distance)
+        .order_by(distance)
+        .limit(limit)
+    )
+    async with _session() as session:
+        rows = (await session.execute(statement)).all()
+    return [
+        RetrievedChunk(document, section, content, 1 - float(dist))
+        for document, section, content, dist in rows
+    ]
+
+
+async def document_hashes() -> dict[str, str]:
+    """Hash guardado de cada documento indexado."""
+    statement = select(PolicyChunk.document, PolicyChunk.document_hash).distinct()
+    async with _session() as session:
+        rows = (await session.execute(statement)).all()
+    return dict(rows)  # type: ignore[arg-type]  # cada fila es (document, hash)
+
+
+async def replace_document(document: str, document_hash: str, chunks: list[PolicyChunk]) -> None:
+    """Reemplaza todos los fragmentos de un documento en una sola transacción."""
+    async with _session() as session, session.begin():
+        await session.execute(delete(PolicyChunk).where(PolicyChunk.document == document))
+        for chunk in chunks:
+            chunk.document = document
+            chunk.document_hash = document_hash
+        session.add_all(chunks)
+
+
+async def delete_documents(documents: list[str]) -> None:
+    """Borra los fragmentos de documentos que ya no existen en policies/."""
+    async with _session() as session, session.begin():
+        await session.execute(delete(PolicyChunk).where(PolicyChunk.document.in_(documents)))

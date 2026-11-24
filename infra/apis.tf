@@ -4,6 +4,7 @@
 
 locals {
   services = [
+    "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
     "run.googleapis.com",

@@ -12,6 +12,8 @@ dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
+    "google-genai>=3.6.1",
+    "pgvector>=0.5.1",
     "pydantic-settings>=2.16.3",
     "sqlalchemy[asyncio]>=2.1.9",
     "uvicorn>=0.54.0",
@@ -21,8 +23,11 @@ dependencies = [
 pythonpath = ["."]
 # Integration tests need the docker compose database; they are skipped by default.
 # Run them with: uv run pytest -m integration (or -m "" for everything).
-markers = ["integration: needs the PostgreSQL database from docker compose"]
-addopts = "-m 'not integration'"
+markers = [
+    "integration: needs the PostgreSQL database from docker compose",
+    "manual: calls the real Gemini API with ADC (costs cents); run with -m manual",
+]
+addopts = "-m 'not integration and not manual'"
 
 [dependency-groups]
 dev = [

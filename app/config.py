@@ -19,6 +19,12 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # Gemini en Vertex AI (Gemini Enterprise Agent Platform), autenticado con ADC.
+    google_cloud_project: str = "python-gcp-ai-lab"
+    google_cloud_location: str = "global"
+    generation_model: str = "gemini-3.1-flash-lite"
+    embedding_model: str = "gemini-embedding-2"
+
     database_url: str = ""
     db_user: str = ""
     db_password: str = ""

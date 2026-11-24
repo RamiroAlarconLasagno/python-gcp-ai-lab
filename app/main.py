@@ -1,5 +1,5 @@
 # app/main.py
-"""API HTTP del cotizador: health, crear cotizaciones (se guardan) y leerlas por id."""
+"""API HTTP: health, cotizaciones (se guardan), preguntas sobre políticas (/ask) y agente."""
 
 import uuid
 from collections.abc import AsyncIterator
@@ -9,8 +9,11 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException
+from google.genai import errors as genai_errors
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import agent, llm, rag
+from app.config import get_settings
 from app.db import get_engine, get_quote, save_quote
 from app.quoting import calculate_quote
 
@@ -129,3 +132,87 @@ async def read_quote(quote_id: uuid.UUID) -> QuoteResponse:
             ),
         )
     return QuoteResponse.model_validate(record)
+
+
+class AskRequest(BaseModel):
+    """Pregunta sobre las políticas de envío."""
+
+    question: str = Field(min_length=3, max_length=500)
+
+
+class AskResponse(BaseModel):
+    """Respuesta con sus fuentes (documento y sección) validadas contra las recuperadas."""
+
+    answer: str
+    sources: list[rag.Citation]
+    model: str
+    prompt_version: str
+
+
+class AgentRequest(BaseModel):
+    """Mensaje para el agente (cotizar o preguntar por políticas)."""
+
+    message: str = Field(min_length=2, max_length=1000)
+
+
+class AgentResponse(BaseModel):
+    """Respuesta del agente; quote sale del cotizador, no del texto del modelo."""
+
+    answer: str
+    quote: dict[str, object] | None
+    tools_called: list[str]
+    steps: int
+    model: str
+    prompt_version: str
+
+
+def llm_unavailable(error: genai_errors.APIError) -> HTTPException:
+    """Error de Gemini (cuota, timeout, 5xx) como 503 con el formato de errores de la API."""
+    return HTTPException(
+        status_code=503,
+        detail=error_detail(["llm"], f"El modelo no respondió: {error.code}", "llm_unavailable"),
+    )
+
+
+@app.post("/ask")
+async def ask(request: AskRequest) -> AskResponse:
+    """Responde una pregunta con las políticas; sin contexto suficiente no llama al modelo."""
+    settings = get_settings()
+    try:
+        result = await rag.ask(
+            llm.get_client(),
+            model=settings.generation_model,
+            embedding_model=settings.embedding_model,
+            question=request.question,
+        )
+    except genai_errors.APIError as error:
+        raise llm_unavailable(error) from error
+    return AskResponse(
+        answer=result.answer,
+        sources=result.sources,
+        model=settings.generation_model,
+        prompt_version=rag.ASK_PROMPT_VERSION,
+    )
+
+
+@app.post("/agent")
+async def run_agent(request: AgentRequest) -> AgentResponse:
+    """Agente con dos herramientas; máximo agent.MAX_STEPS llamadas al modelo."""
+    settings = get_settings()
+    try:
+        result = await agent.run_agent(
+            llm.get_client(),
+            model=settings.generation_model,
+            embedding_model=settings.embedding_model,
+            message=request.message,
+        )
+    except genai_errors.APIError as error:
+        raise llm_unavailable(error) from error
+    return AgentResponse(
+        answer=result.answer,
+        quote=result.quote,
+        tools_called=result.tools_called,
+        steps=result.steps,
+        model=settings.generation_model,
+        prompt_version=agent.AGENT_PROMPT_VERSION,
+    )
