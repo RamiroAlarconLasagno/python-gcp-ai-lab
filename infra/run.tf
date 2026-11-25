@@ -1,13 +1,27 @@
 # infra/run.tf
-# Private Cloud Run service (no allUsers invoker) and the migration job.
-# Both use the same image, identity and Cloud SQL connection.
+# Private Cloud Run service (no allUsers invoker) and two jobs (migrations, policy
+# ingestion). All use the same image, identity, Cloud SQL connection and settings.
 
 locals {
-  db_env = {
+  app_env = {
     DB_USER                  = google_sql_user.app.name
     DB_NAME                  = google_sql_database.app.name
     INSTANCE_CONNECTION_NAME = google_sql_database_instance.main.connection_name
+    GOOGLE_CLOUD_PROJECT     = var.project_id
+    GOOGLE_CLOUD_LOCATION    = "global"
+    GENERATION_MODEL         = var.generation_model
+    EMBEDDING_MODEL          = var.embedding_model
   }
+
+  jobs = {
+    migrate = ["alembic", "upgrade", "head"]
+    ingest  = ["python", "-m", "scripts.ingest"]
+  }
+}
+
+moved {
+  from = google_cloud_run_v2_job.migrate
+  to   = google_cloud_run_v2_job.jobs["migrate"]
 }
 
 resource "google_cloud_run_v2_service" "api" {
@@ -35,7 +49,7 @@ resource "google_cloud_run_v2_service" "api" {
       image = var.image
 
       dynamic "env" {
-        for_each = local.db_env
+        for_each = local.app_env
         content {
           name  = env.key
           value = env.value
@@ -69,13 +83,16 @@ resource "google_cloud_run_v2_service" "api" {
 
   depends_on = [
     google_project_iam_member.runtime_sql_client,
+    google_project_iam_member.runtime_ai_user,
     google_secret_manager_secret_iam_member.runtime_db_password,
     google_secret_manager_secret_version.db_password,
   ]
 }
 
-resource "google_cloud_run_v2_job" "migrate" {
-  name                = "quotes-migrate"
+resource "google_cloud_run_v2_job" "jobs" {
+  for_each = local.jobs
+
+  name                = "quotes-${each.key}"
   location            = var.region
   deletion_protection = false
 
@@ -96,11 +113,11 @@ resource "google_cloud_run_v2_job" "migrate" {
 
       containers {
         image   = var.image
-        command = ["alembic"]
-        args    = ["upgrade", "head"]
+        command = [each.value[0]]
+        args    = slice(each.value, 1, length(each.value))
 
         dynamic "env" {
-          for_each = local.db_env
+          for_each = local.app_env
           content {
             name  = env.key
             value = env.value
@@ -127,6 +144,7 @@ resource "google_cloud_run_v2_job" "migrate" {
 
   depends_on = [
     google_project_iam_member.runtime_sql_client,
+    google_project_iam_member.runtime_ai_user,
     google_secret_manager_secret_iam_member.runtime_db_password,
     google_secret_manager_secret_version.db_password,
   ]

@@ -22,3 +22,15 @@ variable "sql_suffix" {
   type        = string
   default     = ""
 }
+
+variable "generation_model" {
+  description = "Gemini model for /ask and /agent (chosen by the evaluation, ND-004)."
+  type        = string
+  default     = "gemini-3.1-flash-lite"
+}
+
+variable "embedding_model" {
+  description = "Gemini embedding model (768 dimensions)."
+  type        = string
+  default     = "gemini-embedding-2"
+}

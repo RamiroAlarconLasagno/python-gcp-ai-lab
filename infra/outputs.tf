@@ -12,7 +12,12 @@ output "registry" {
 
 output "migrate_job" {
   description = "Cloud Run job that runs alembic upgrade head."
-  value       = google_cloud_run_v2_job.migrate.name
+  value       = google_cloud_run_v2_job.jobs["migrate"].name
+}
+
+output "ingest_job" {
+  description = "Cloud Run job that indexes policies/ (python -m scripts.ingest)."
+  value       = google_cloud_run_v2_job.jobs["ingest"].name
 }
 
 output "sql_instance" {
