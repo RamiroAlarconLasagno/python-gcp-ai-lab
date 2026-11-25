@@ -1,7 +1,7 @@
 <!-- README.md -->
 # python-gcp-ai-lab
 
-Portfolio lab: a fictional shipping quote service (prices in ARS) that will grow into an assistant answering questions about fictional shipping policies (RAG and a small agent) on Google Cloud.
+Portfolio lab: a fictional shipping quote service (prices in ARS) plus an assistant that answers questions about fictional shipping policies (RAG over pgvector) and a small agent that can quote a shipment, using Gemini on Google Cloud.
 
 ## Stage status
 
@@ -17,7 +17,13 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 1.4 | Terraform with remote state (GCS), inventory script | verified in GCP | [docs/etapas/1.4.md](docs/etapas/1.4.md) |
 | 1.5 | Private Cloud Run service, Artifact Registry, runtime service account | verified in GCP | [docs/etapas/1.5.md](docs/etapas/1.5.md) |
 | 3.7 | Cloud SQL window (PostgreSQL 17 + pgvector), migration job | verified in GCP (retire in B6) | [docs/etapas/3.7.md](docs/etapas/3.7.md) |
-| 3.1+ | AI (RAG, agent), operations, CI/CD | pending | |
+| 3.1 | Gemini client seam (`app/llm.py`): timeouts, retries, token logging | verified in GCP | [docs/etapas/3.1.md](docs/etapas/3.1.md) |
+| 3.2 | Fictional policies in Markdown, chunking by section | local | [docs/etapas/3.2.md](docs/etapas/3.2.md) |
+| 3.3 | Embeddings and pgvector index (HNSW), hash-based ingestion job | verified in GCP | [docs/etapas/3.3.md](docs/etapas/3.3.md) |
+| 3.4 | RAG assistant `POST /ask` with sources and a similarity threshold | verified in GCP | [docs/etapas/3.4.md](docs/etapas/3.4.md) |
+| 3.5 | Evaluation bank (42 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
+| 3.6 | Agent `POST /agent` with `search_policies` and `get_quote` | verified in GCP | [docs/etapas/3.6.md](docs/etapas/3.6.md) |
+| 4.x+ | Operations, CI/CD | pending | |
 
 Design notes: [docs/design/](docs/design/).
 
@@ -40,6 +46,22 @@ curl.exe http://localhost:8000/quotes/<id>
 ```
 
 In PowerShell use `curl.exe`: plain `curl` is an alias of `Invoke-WebRequest`.
+
+### Assistant and agent
+
+Both endpoints call Gemini on Vertex AI (location `global`) with Application Default Credentials (`gcloud auth application-default login`). Index the policies first; this only re-embeds documents whose content changed:
+
+```
+uv run python -m scripts.ingest
+curl.exe -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d "{\"question\":\"¿Cuántos intentos de entrega hacen?\"}"
+curl.exe -X POST http://localhost:8000/agent -H "Content-Type: application/json" -d "{\"message\":\"Cotizá un envío estándar a CABA de 2,5 kg, caja de 20x15x10 cm\"}"
+```
+
+- `/ask` returns `answer`, `sources` (document and section), `model` and `prompt_version`. When no policy chunk is similar enough it answers "No hay información suficiente." without calling the model.
+- `/agent` returns `answer`, `quote` (always computed by the quoting code, never by the model), `tools_called` and `steps` (at most 4).
+- If Gemini is unavailable (timeout, quota), both return 503 `llm_unavailable`.
+
+The model choice and the retrieval design are in [docs/design/004-rag-and-model-choice.md](docs/design/004-rag-and-model-choice.md).
 
 To run the API on the host instead (database still in compose):
 
@@ -69,9 +91,10 @@ gcloud auth configure-docker us-central1-docker.pkg.dev
 docker build -t us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag> .
 docker push us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>
 
-# 4. Everything else (Cloud SQL, secret, Cloud Run service and migration job)
+# 4. Everything else (Cloud SQL, secret, Cloud Run service, migration and ingestion jobs)
 terraform -chdir=infra apply -var "image=us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>"
 gcloud run jobs execute quotes-migrate --region us-central1 --wait
+gcloud run jobs execute quotes-ingest --region us-central1 --wait   # policies/ ships in the image
 ```
 
 The service is private: call it with an identity token.
@@ -94,10 +117,20 @@ bash scripts/inventario.sh   # nothing from the lab should remain
 
 | Command | Runs |
 |---|---|
-| `uv run pytest` | Unit tests only (quoting, tariffs): no database, no network. |
-| `uv run pytest -m integration` | API integration tests against the compose database. |
+| `uv run pytest` | Unit tests only (quoting, tariffs, RAG and agent with a fake Gemini client): no database, no network. |
+| `uv run pytest -m integration` | API and vector index integration tests against the compose database. |
+| `uv run pytest -m manual` | Real Gemini calls with ADC (costs cents); the retrieval test also needs the ingestion done. |
 | `uv run pytest -m ""` | Everything. |
 
 Integration tests need the database up and migrated: `docker compose up -d db` and `uv run alembic upgrade head` (or a running `docker compose up`).
 
 Lint and types: `uv run ruff check .` and `uv run mypy app`.
+
+### Evaluation bank
+
+```
+uv run python -m evaluation.run --model gemini-3.1-flash-lite           # needs the local db migrated and ingested
+uv run python -m evaluation.run --model gemini-3.1-flash-lite --reprice # recompute the cost after editing prices.toml
+```
+
+Cases are in `evaluation/cases.jsonl`, and the thresholds in `evaluation/thresholds.toml`, committed before the first run. The script writes `docs/evidencia/b3/eval-<model>.md` and `.json` with tokens and estimated cost, and exits with code 1 if any metric is below its threshold.

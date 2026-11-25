@@ -1,0 +1,70 @@
+# docs/evidencia/b3/cloud-run.txt
+# Cloud Run privado (quotes-api), imagen api:4af13b1 y luego api:8a3a4c4 (timeout -> 503), 2026-11-24. URL: https://quotes-api-umbkfsx72a-uc.a.run.app
+# Token: $(gcloud auth print-identity-token) (no se guarda). Modelo: gemini-3.1-flash-lite, location global.
+
+## terraform -chdir=infra plan (antes del apply)
+Plan: 3 to add, 2 to change, 0 to destroy.
+  + google_project_service.enabled["aiplatform.googleapis.com"]  (ya habilitada con gcloud; Terraform la adopta)
+  + google_project_iam_member.runtime_ai_user  (roles/aiplatform.user)
+  + google_cloud_run_v2_job.jobs["ingest"]  (quotes-ingest)
+  ~ google_cloud_run_v2_job.jobs["migrate"]  (moved from google_cloud_run_v2_job.migrate; imagen y variables)
+  ~ google_cloud_run_v2_service.api  (imagen y variables GOOGLE_CLOUD_*, GENERATION_MODEL, EMBEDDING_MODEL)
+Apply complete! Resources: 3 added, 2 changed, 0 destroyed.
+
+## gcloud run jobs execute quotes-migrate --region us-central1 --wait
+Completed True (1 succeeded)
+INFO  [alembic.runtime.migration] Running upgrade 0001 -> 0002, Crea la tabla policy_chunks (fragmentos de politicas con embedding) e indice HNSW.
+
+## gcloud run jobs execute quotes-ingest --region us-central1 --wait
+Completed True (1 succeeded)
+INFO ingest: indexado: devoluciones (4 fragmentos, 319 tokens)
+INFO ingest: indexado: embalaje (4 fragmentos, 399 tokens)
+INFO ingest: indexado: entregas-e-intentos (5 fragmentos, 308 tokens)
+INFO ingest: indexado: tarifas-y-vigencia (5 fragmentos, 412 tokens)
+INFO ingest: indexado: zonas-y-cobertura (4 fragmentos, 368 tokens)
+
+## Sin token (debe rechazar)
+$ curl.exe -s -o /dev/null -w "%{http_code}" -X POST $URL/ask ...
+HTTP 403
+
+## POST /ask (con respuesta)
+$ curl.exe -s -X POST $URL/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @ask1.json
+body: {"question":"¿Cuántos intentos de entrega se hacen antes de devolver el paquete?"}
+{"answer":"Se realizan hasta 2 intentos de entrega en días hábiles distintos. Si ambos fallan, el paquete permanece en la sucursal durante 5 días hábiles para ser retirado antes de iniciar el proceso de devolución al remitente.","sources":[{"document":"entregas-e-intentos","section":"Intentos de entrega"},{"document":"entregas-e-intentos","section":"Paquete no entregado"}],"model":"gemini-3.1-flash-lite","prompt_version":"ask_v1"}
+HTTP 200 3.748498s
+
+## POST /ask (sin respuesta)
+$ curl.exe -s -X POST $URL/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @ask3.json
+body: {"question":"¿Aceptan pagos con tarjeta de crédito?"}
+{"answer":"No hay información suficiente.","sources":[],"model":"gemini-3.1-flash-lite","prompt_version":"ask_v1"}
+HTTP 200 1.285673s
+
+## POST /ask (sin respuesta, fuera de dominio)
+$ curl.exe -s -X POST $URL/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @ask4.json
+body: {"question":"¿Cuál es la capital de Francia?"}
+{"answer":"No hay información suficiente.","sources":[],"model":"gemini-3.1-flash-lite","prompt_version":"ask_v1"}
+HTTP 200 0.458674s
+
+## POST /agent (cotizacion)
+$ curl.exe -s -X POST $URL/agent -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @agent1.json
+body: {"message":"Quiero cotizar un envío estándar a CABA de 2,5 kg, caja de 20x15x10 cm."}
+{"answer":"El costo de tu envío estándar a CABA es de $12.800 ARS. El tiempo estimado de entrega es de 4 días hábiles.","quote":{"zone":"amba","mode":"standard","currency":"ARS","billable_weight_kg":"3","freight":"12800.00","urgent_surcharge":"0.00","total":"12800.00","delivery_days":4},"tools_called":["get_quote"],"steps":2,"model":"gemini-3.1-flash-lite","prompt_version":"agent_v1"}
+HTTP 200 2.018078s
+
+## POST /ask (pregunta del dominio cuya respuesta es una cobertura negativa; imagen 4af13b1)
+body: {"question":"¿Hacen envíos a Japón por barco?"}
+{"answer":"No realizamos envíos a Japón, ya que solo operamos en la zona internacional que incluye a Uruguay, Chile, Paraguay, Bolivia y Brasil. Además, no se realizan envíos a países fuera de dicha lista.","sources":[{"document":"zonas-y-cobertura","section":"Zonas de envío"},{"document":"zonas-y-cobertura","section":"Destinos sin cobertura"}],"model":"gemini-3.1-flash-lite","prompt_version":"ask_v1"}
+HTTP 200 1.617844s
+
+=> /agent: quote.total 12800.00 = calculate_quote(amba, 2.5 kg, 20x15x10, standard) = POST /quotes del B2
+
+## terraform -chdir=infra plan -detailed-exitcode (despues del apply)
+No changes. Your infrastructure matches the configuration. (exit 0)
+
+## Redespliegue con api:8a3a4c4 (timeout de Gemini como 503 en vez de 500)
+terraform plan: Plan: 0 to add, 3 to change, 0 to destroy.  (solo la imagen del servicio y de los 2 jobs)
+Apply complete! Resources: 0 added, 3 changed, 0 destroyed.
+Las respuestas de /ask y /agent de arriba son las de esta imagen; sin token sigue en HTTP 403.
+
+## terraform -chdir=infra plan -detailed-exitcode -var image=...:8a3a4c4 (final)
+No changes. Your infrastructure matches the configuration. (exit 0)
