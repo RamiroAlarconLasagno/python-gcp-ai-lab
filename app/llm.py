@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+import httpx2
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel
 
@@ -24,6 +26,10 @@ EMBEDDING_DIMENSIONS = 768
 TIMEOUT_MS = 30_000
 # Intentos totales por solicitud HTTP (el primero más 2 reintentos) ante 429 y 5xx.
 RETRY_ATTEMPTS = 3
+# "El modelo no está disponible ahora": error de la API (cuota, 5xx tras los reintentos) o
+# falla de transporte (timeout, conexión). httpx2 es el transporte HTTP de google-genai y
+# un timeout llega como httpx2.TimeoutException, no como APIError (verificado con timeout=1 ms).
+UNAVAILABLE_ERRORS: tuple[type[Exception], ...] = (genai_errors.APIError, httpx2.TransportError)
 
 
 @dataclass(frozen=True)

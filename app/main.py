@@ -9,7 +9,6 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException
-from google.genai import errors as genai_errors
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import agent, llm, rag
@@ -166,11 +165,12 @@ class AgentResponse(BaseModel):
     prompt_version: str
 
 
-def llm_unavailable(error: genai_errors.APIError) -> HTTPException:
+def llm_unavailable(error: Exception) -> HTTPException:
     """Error de Gemini (cuota, timeout, 5xx) como 503 con el formato de errores de la API."""
+    reason = getattr(error, "code", None) or type(error).__name__
     return HTTPException(
         status_code=503,
-        detail=error_detail(["llm"], f"El modelo no respondió: {error.code}", "llm_unavailable"),
+        detail=error_detail(["llm"], f"El modelo no respondió: {reason}", "llm_unavailable"),
     )
 
 
@@ -185,7 +185,7 @@ async def ask(request: AskRequest) -> AskResponse:
             embedding_model=settings.embedding_model,
             question=request.question,
         )
-    except genai_errors.APIError as error:
+    except llm.UNAVAILABLE_ERRORS as error:
         raise llm_unavailable(error) from error
     return AskResponse(
         answer=result.answer,
@@ -206,7 +206,7 @@ async def run_agent(request: AgentRequest) -> AgentResponse:
             embedding_model=settings.embedding_model,
             message=request.message,
         )
-    except genai_errors.APIError as error:
+    except llm.UNAVAILABLE_ERRORS as error:
         raise llm_unavailable(error) from error
     return AgentResponse(
         answer=result.answer,
