@@ -23,6 +23,7 @@ Otros recursos (precios no verificados en esta etapa; con este volumen son centa
 | Artifact Registry (repo `quotes`) | Sí, por GB almacenado | Cada imagen ocupa ~100 MB; las imágenes se acumulan si no se borran. |
 | Bucket del estado de Terraform | Sí, por GB almacenado | Unos KB; guarda hasta 5 versiones viejas de cada estado. |
 | Secret Manager (`quotes-db-password`) | Sí, por versión activa | Una versión. |
+| Bucket `python-gcp-ai-lab-eval-results` (Gen AI Evaluation, etapa 3.5) | Sí, por GB almacenado | Resultados de una o dos evaluaciones: unos KB. Privado, `force_destroy = true`. |
 | Cloud Run (servicio y job) | **No** | Mínimo 0 instancias: solo cobra mientras atiende o mientras corre el job. |
 | APIs habilitadas | No | Quedan habilitadas después del retiro. |
 
@@ -31,7 +32,7 @@ Otros recursos (precios no verificados en esta etapa; con este volumen son centa
 Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
 
 1. **Inventario inicial**, para comparar después: `bash scripts/inventario.sh > inventario-antes.txt`
-2. **Destruir la infraestructura** (Cloud Run, Cloud SQL, secreto, cuenta de servicio, IAM, Artifact Registry). Necesita una imagen cualquiera en la variable, porque es obligatoria:
+2. **Destruir la infraestructura** (Cloud Run, Cloud SQL, secreto, cuenta de servicio, IAM, Artifact Registry y el bucket de resultados de Gen AI Evaluation, que se borra con su contenido por `force_destroy`). Necesita una imagen cualquiera en la variable, porque es obligatoria:
    ```
    terraform -chdir=infra destroy -var "image=unused"
    ```

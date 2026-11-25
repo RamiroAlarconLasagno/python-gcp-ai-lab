@@ -24,3 +24,8 @@ output "sql_instance" {
   description = "Cloud SQL instance name (has a random suffix)."
   value       = google_sql_database_instance.main.name
 }
+
+output "eval_bucket" {
+  description = "Bucket for Gen AI Evaluation console results."
+  value       = google_storage_bucket.eval_results.name
+}
