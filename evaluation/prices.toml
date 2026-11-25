@@ -1,21 +1,26 @@
 # evaluation/prices.toml
 # USD per 1M tokens, used only to ESTIMATE the cost of evaluation runs.
-# Source: Gemini Developer API pricing page (aistudio.google.com/docs/pricing, the target
-# of ai.google.dev/gemini-api/docs/pricing), read 2026-11-24, paid tier, standard.
-# NOT verified for Vertex AI (Gemini Enterprise Agent Platform): its pricing page did not
-# load. A model without a price here is reported with tokens only.
+# Source: official Vertex AI (Gemini Enterprise Agent Platform) pricing page, consulted
+# 2026-11-02 (values provided by Ramiro), Standard tier, global endpoint.
+# Non-global (regional) endpoints cost 10% more. Thinking tokens are billed as output
+# (llm.Usage.output_tokens already includes them).
 
 [models.gemini-3-1-flash-lite]
 id = "gemini-3.1-flash-lite"
-input = 0.25   # from a summary of the page, not read verbatim
-output = 1.50  # idem
+input = 0.25
+output = 1.50
 
 [models.gemini-3-5-flash-lite]
 id = "gemini-3.5-flash-lite"
-input = 0.30   # verbatim: "$0.30 (text / image / video / audio)"
-output = 2.50  # verbatim: "$2.50"
+input = 0.30
+output = 2.50
+
+[models.gemini-3-5-flash]
+id = "gemini-3.5-flash"
+input = 1.50
+output = 9.00
 
 [models.gemini-embedding-2]
 id = "gemini-embedding-2"
-input = 0.20   # text input, from a summary of the page
+input = 0.20   # text input
 output = 0.0

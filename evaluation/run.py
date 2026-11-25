@@ -6,6 +6,8 @@ JSON) en docs/evidencia/b3/ con resultados, tokens y costo estimado, y sale con
 código 1 si alguna métrica no alcanza su umbral.
 
 Uso: uv run python -m evaluation.run --model gemini-3.1-flash-lite
+Recalcular el costo de un reporte ya guardado (sin llamar a Gemini), tras cambiar
+evaluation/prices.toml: uv run python -m evaluation.run --model X --reprice
 Requiere la base con las migraciones y la ingesta hechas (scripts/ingest.py).
 """
 
@@ -146,13 +148,26 @@ def cost(usage: list[dict[str, Any]], prices: dict[str, dict[str, float]]) -> tu
     return tokens, total
 
 
+def load_prices() -> dict[str, dict[str, float]]:
+    models = tomllib.loads(PRICES.read_text(encoding="utf-8"))["models"].values()
+    return {p["id"]: p for p in models}
+
+
+def reprice(model: str) -> int:
+    """Reescribe el reporte guardado de un modelo con los precios actuales (misma corrida)."""
+    data = json.loads((REPORTS / f"eval-{model}.json").read_text(encoding="utf-8"))
+    tokens, usd = cost([u for r in data["results"] for u in r["usage"]], load_prices())
+    failed = [k for k, v in data["metrics"].items() if v < data["thresholds"][k]]
+    write_report(model, data["metrics"], data["thresholds"], data["informative"], tokens, usd,
+                 data["results"], failed, stamp=data["run"])
+    return 1 if failed else 0
+
+
 async def main(model: str) -> int:
     settings = get_settings()
     cases = [json.loads(line) for line in CASES.read_text(encoding="utf-8").splitlines() if line]
     thresholds = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))
-    prices = {
-        p["id"]: p for p in tomllib.loads(PRICES.read_text(encoding="utf-8"))["models"].values()
-    }
+    prices = load_prices()
     corpus = corpus_sections()
     started = time.perf_counter()
     results: list[dict[str, Any]] = []
@@ -194,10 +209,11 @@ def write_report(
     usd: float | None,
     results: list[dict[str, Any]],
     failed: list[str],
+    stamp: str | None = None,
 ) -> None:
     """Guarda el reporte en Markdown (legible) y JSON (completo)."""
     REPORTS.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = stamp or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     name = f"eval-{model}"
     lines = [
         f"<!-- docs/evidencia/b3/{name}.md -->",
@@ -234,5 +250,7 @@ def write_report(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=get_settings().generation_model)
+    parser.add_argument("--reprice", action="store_true", help="recalcular el costo del reporte guardado")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
-    sys.exit(asyncio.run(main(parser.parse_args().model)))
+    sys.exit(reprice(args.model) if args.reprice else asyncio.run(main(args.model)))

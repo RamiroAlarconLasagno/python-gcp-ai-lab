@@ -23,7 +23,7 @@ Informative (no threshold):
 | gemini-embedding-2 | 603 | 0 |
 | gemini-3.5-flash | 38172 | 29484 |
 
-Estimated cost (evaluation/prices.toml): not available (missing price)
+Estimated cost (evaluation/prices.toml): US$0.3227
 
 ## Cases
 
