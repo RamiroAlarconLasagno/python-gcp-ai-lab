@@ -45,5 +45,12 @@ Portfolio lab for a Senior Backend Python role (Google Cloud, Gemini). One produ
 - Auth: ADC locally, runtime service account on Cloud Run, Workload Identity Federation in CI. No JSON keys.
 - Label every resource `lab=gcp-ai`.
 
+## Avast (TLS interception on this machine)
+- Terraform and any `gcloud` command that calls the API fail with certificate errors when launched by Claude Code, but work from my terminal with Avast active (rule since 2026-11-28).
+- Claude never runs them: prepare the change, give me the exact command and the expected summary (e.g. `Plan: 1 to add, 0 to change, 0 to destroy.`), then review the output I paste.
+- Never work around it with certificate shortcuts or by disabling TLS verification. Avast stays on.
+- Keep Terraform at 1.17.0; do not upgrade to 1.17.2 during the week of 2026-11-28.
+- `docker build` that downloads dependencies: ask me first to pause the Web Shield. Builds from cache work with Avast on.
+
 ## Closing a stage
 Check the stage's "done when", remind me to run `scripts/inventario.sh` (a bash script: from Git Bash, `bash scripts/inventario.sh`), and update `docs/etapas/<id>.md`.
