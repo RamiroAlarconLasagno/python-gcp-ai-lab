@@ -24,3 +24,12 @@ output = 9.00
 id = "gemini-embedding-2"
 input = 0.20   # text input
 output = 0.0
+
+# Judge for the 3.5 pilot (evaluation/judge.py). Values verified by Ramiro on 2026-11-28,
+# Standard tier, global endpoint; output includes thinking tokens. Sources:
+# https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen
+# https://cloud.google.com/model-garden/pricing
+[models.gemini-4-hydrogen]
+id = "gemini-4-hydrogen"
+input = 1.50
+output = 7.50

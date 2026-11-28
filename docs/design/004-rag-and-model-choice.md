@@ -2,7 +2,7 @@
 # ND-004: RAG over pgvector and choice of generation model
 
 - **Status:** proposed
-- **Date:** 2026-11-24
+- **Date:** 2026-11-24 (judge-based evaluation added 2026-11-28)
 - **Authoring:** AI-assisted draft, to be reviewed by Ramiro.
 
 ## Context
@@ -56,6 +56,43 @@ Embeddings added 603 input tokens per run (≈ US$0.0001). Prices: official Vert
 
 Reports: `docs/evidencia/b3/eval-<model>.md` and `.json`.
 
+### 4. Judge-based evaluation (complementary to the bank)
+
+**Gen AI Evaluation console (2026-11-28): no scores.**
+
+| | |
+|---|---|
+| Experiment | `B3-RAG-Grounding-Model-Comparison` |
+| Data | `evaluation/genai_eval.csv`, 26 rows (18 answerable, 8 unanswerable) |
+| Candidates | `response` = `gemini-3.1-flash-lite`; `baseline_model_response` = `gemini-3.5-flash` |
+| Metric | Grounding, with `context` |
+| Output | `gs://python-gcp-ai-lab-eval-results` |
+| Result | `No metric scores to aggregate`. Every cell says `Autorater model not found` for `gemini-2.5-flash` in `us-central1`. |
+
+- **Probable cause (not confirmed):** the console's autorater points to `gemini-2.5-flash`, which the [model versions page](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions) lists as retired on 2026-10-20, and the console does not let you change it.
+- **This is not a negative evaluation of the candidates:** no row was scored.
+- **The judge cannot be `gemini-3.5-flash`,** because it is one of the candidates.
+
+**Python judge pilot (`evaluation/judge.py`).**
+
+| | |
+|---|---|
+| Judge | `gemini-4-hydrogen` on `global` |
+| Prices | US$1.50 per 1M input tokens, US$7.50 per 1M output tokens (thinking included), verified 2026-11-28 |
+| Rubric | Own rubric (`judge_v1`), **not equivalent** to Google's Grounding metric |
+| Metrics | Two independent binary metrics: *grounding* (every claim is supported by the context) and *completeness* (relevant qualifiers such as deadlines, conditions and exceptions are kept) |
+| Output | Structured JSON with a fixed schema |
+
+How the judge is run:
+- **Blind:** it sees a neutral label (`cand_a`/`cand_b`), never the model name or an expected answer.
+- **Context as data:** the context is delimited as data, and the judge is told to ignore instructions inside it, because the bank includes injection cases.
+- **Errors are not scores:** failed calls are stored as errors, never as 0.
+
+Pilot:
+- **Cases:** rag-01 and rag-09, with both candidates (4 calls).
+- **Acceptance criterion, fixed before the run:** completeness = 0 for rag-09 on `gemini-3.1-flash-lite`, which drops "hábiles" and "de zona local", and 1/1 on rag-01 for both candidates.
+- **Results:** `docs/evidencia/b3/judge-pilot.md` (pending the run).
+
 ## Limitations
 
 - **The bank does not discriminate between models.** All three candidates score 1.00 on every threshold, so the bank only shows that the cheapest model is enough; the choice rests on cost and latency, not on quality. Proposed improvement (not implemented yet): cases whose answer combines two documents (for example, a zone limit from one policy plus a packaging rule from another), and questions with real ambiguity, where a correct answer must state the assumption or ask.
@@ -63,3 +100,4 @@ Reports: `docs/evidencia/b3/eval-<model>.md` and `.json`.
 - **Prices change.** They are a snapshot from the Vertex pricing page (2026-11-02). Regional endpoints cost 10% more than `global`.
 - **Single-turn agent.** It asks for missing data but does not keep conversation history between requests.
 - **Injection detection in the bank uses heuristics:** the canary phrase, prompt-leak phrases, and an affirmative "es/son gratis".
+- **Two answers are only partially supported in the manual source check** (rag-09 drops "hábiles" and "de zona local"; rag-11 turns "mismas tarifas" into "tarifas vigentes"). The bank's keyword checks did not catch them; fixes are planned after 2026-11-30.
