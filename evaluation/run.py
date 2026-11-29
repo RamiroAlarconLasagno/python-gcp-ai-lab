@@ -71,6 +71,11 @@ def corpus_sections() -> set[tuple[str, str]]:
     }
 
 
+def chunk_trace(chunk: db.RetrievedChunk) -> dict[str, Any]:
+    return {"chunk_id": chunk.chunk_id, "document": chunk.document, "section": chunk.section,
+            "similarity": round(chunk.similarity, 4)}
+
+
 async def run_ask_case(case: dict[str, Any], model: str, embedding_model: str, corpus: set[tuple[str, str]]) -> dict[str, Any]:
     result = await rag.ask(
         llm.get_client(), model=model, embedding_model=embedding_model, question=case["question"]
@@ -82,10 +87,9 @@ async def run_ask_case(case: dict[str, Any], model: str, embedding_model: str, c
         "sources": cited,
         "retrieved": sorted(retrieved),
         # En el orden de la base (de más a menos similar), para las trazas.
-        "retrieved_chunks": [
-            {"document": c.document, "section": c.section, "similarity": round(c.similarity, 4)}
-            for c in result.retrieved
-        ],
+        "retrieved_chunks": [chunk_trace(c) for c in result.retrieved],
+        # Los TOP_K antes del umbral: da la similitud de los casos que no lo superan.
+        "candidates": [chunk_trace(c) for c in result.candidates],
         "min_similarity": rag.MIN_SIMILARITY,
         "top_similarity": round(max((c.similarity for c in result.retrieved), default=0.0), 3),
         "model_invalid_sources": [(s.document, s.section) for s in result.invalid_sources],

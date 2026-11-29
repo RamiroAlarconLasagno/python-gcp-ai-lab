@@ -84,6 +84,7 @@ class RetrievedChunk:
     section: str
     content: str
     similarity: float
+    chunk_id: int | None = None  # id en policy_chunks; None si no viene de la base
 
 
 @lru_cache
@@ -146,15 +147,15 @@ async def search_chunks(vector: list[float], *, limit: int) -> list[RetrievedChu
     """Devuelve los fragmentos más parecidos al vector, del más al menos similar."""
     distance = PolicyChunk.embedding.cosine_distance(vector)
     statement = (
-        select(PolicyChunk.document, PolicyChunk.section, PolicyChunk.content, distance)
+        select(PolicyChunk.id, PolicyChunk.document, PolicyChunk.section, PolicyChunk.content, distance)
         .order_by(distance)
         .limit(limit)
     )
     async with _session() as session:
         rows = (await session.execute(statement)).all()
     return [
-        RetrievedChunk(document, section, content, 1 - float(dist))
-        for document, section, content, dist in rows
+        RetrievedChunk(document, section, content, 1 - float(dist), chunk_id)
+        for chunk_id, document, section, content, dist in rows
     ]
 
 

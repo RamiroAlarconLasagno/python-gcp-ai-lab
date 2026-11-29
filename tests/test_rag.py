@@ -106,3 +106,23 @@ async def test_model_saying_insufficient_returns_insufficient(
     result = await rag.ask(fake_client(models), model="m", embedding_model="e", question="¿?")
     assert result.answer == rag.INSUFFICIENT
     assert result.sufficient is False
+
+
+@pytest.mark.anyio
+async def test_prompt_keeps_similarity_order_and_result_keeps_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = [chunk("z", 0.9), chunk("a", 0.8), chunk("m", rag.MIN_SIMILARITY - 0.05)]
+
+    async def search(_vector: list[float], *, limit: int) -> list[db.RetrievedChunk]:
+        return found  # la base los devuelve de más a menos similar
+
+    monkeypatch.setattr(db, "search_chunks", search)
+    answer = {"sufficient": True, "answer": "R.", "sources": [{"document": "doc", "section": "z"}]}
+    models = FakeModels([text_response(json.dumps(answer))])
+    result = await rag.ask(fake_client(models), model="m", embedding_model="e", question="¿?")
+    prompt = models.generate_calls[0]["contents"]
+    assert prompt.index('seccion="z"') < prompt.index('seccion="a"')  # no alfabético
+    assert 'seccion="m"' not in prompt
+    assert [c.section for c in result.retrieved] == ["z", "a"]
+    assert result.candidates == found  # incluye el que quedó debajo del umbral

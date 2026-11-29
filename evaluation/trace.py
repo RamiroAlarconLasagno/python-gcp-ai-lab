@@ -110,6 +110,8 @@ def similarity_text(row: dict[str, Any]) -> str:
     if row.get("target") != "ask":
         return NO_DATA
     if not row["retrieved"]:
+        if row.get("candidates"):
+            return f"{row['candidates'][0]['similarity']:.3f} (bajo el umbral)"
         return f"< {rag.MIN_SIMILARITY} (no registrada)"
     return f"{row['top_similarity']:.3f}"
 
@@ -160,6 +162,18 @@ def retrieval_lines(row: dict[str, Any]) -> list[str]:
          else f"- Umbral aplicado: {rag.MIN_SIMILARITY} (`rag.MIN_SIMILARITY`; el reporte no lo guarda)")
         + f" y top {rag.TOP_K}.",
     ]
+    candidates = row.get("candidates")  # solo en reportes con chunk_id y candidatos
+    if candidates:
+        threshold = row.get("min_similarity", rag.MIN_SIMILARITY)
+        passed = "sí" if row["retrieved"] else "**no** (no se llamó al modelo)"
+        lines += [f"- Superó el umbral: {passed}. Similitud máxima: {candidates[0]['similarity']:.4f}.",
+                  ("- Candidatos de la base, de más a menos similar (los que superan el umbral van al modelo "
+                  "en este orden):"), "",
+                  "  | # | Documento | Sección | Id del fragmento | Similitud | Supera el umbral |",
+                  "  |---|---|---|---|---|---|"]
+        lines += [f"  | {i} | {c['document']} | {c['section']} | {c['chunk_id']} | {c['similarity']:.4f} | "
+                  f"{'sí' if c['similarity'] >= threshold else 'no'} |" for i, c in enumerate(candidates, 1)]
+        return lines
     if not row["retrieved"]:
         lines += [
             f"- Superó el umbral: **no**. Ningún fragmento llegó a {rag.MIN_SIMILARITY}; no se llamó al modelo.",

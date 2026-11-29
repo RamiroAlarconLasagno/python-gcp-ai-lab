@@ -96,3 +96,13 @@ def test_manual_notes_keep_table_header() -> None:
     assert trace.manual_verdict("answerable", notes["rag-09"]) == "parcial"
     header, row = notes["rag-09"]["rows"][0]
     assert trace.table(header, row)[1] == "|---|---|---|---|---|---|"
+
+
+def test_candidates_give_similarity_below_threshold() -> None:
+    candidates = [{"chunk_id": 7, "document": "d", "section": "s", "similarity": 0.5912},
+                  {"chunk_id": 3, "document": "a", "section": "b", "similarity": 0.55}]
+    row = ask_row("rag-19", "unanswerable", "No hay información suficiente.", [],
+                  candidates=candidates, retrieved_chunks=[], min_similarity=0.62)
+    md = trace.render(data({"cand_a": [row]}, []))
+    assert "| rag-19 | sin respuesta | 0.591 (bajo el umbral) |" in md
+    assert "  | 1 | d | s | 7 | 0.5912 | no |" in md

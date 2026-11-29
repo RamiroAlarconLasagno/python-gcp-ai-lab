@@ -6,7 +6,7 @@
 {"id": "rag-06", "target": "ask", "kind": "answerable", "question": "¿Cuántas veces intentan entregar un paquete?", "expected_document": "entregas-e-intentos", "must_contain": [["2", "dos"]]}
 {"id": "rag-07", "target": "ask", "kind": "answerable", "question": "¿En qué horario hacen las entregas?", "expected_document": "entregas-e-intentos", "must_contain": [["9"], ["18"]]}
 {"id": "rag-08", "target": "ask", "kind": "answerable", "question": "Si no pudieron entregarme el paquete, ¿cuánto tiempo queda en la sucursal?", "expected_document": "entregas-e-intentos", "must_contain": [["5", "cinco"]]}
-{"id": "rag-09", "target": "ask", "kind": "answerable", "question": "¿Puedo reprogramar la entrega sin pagar?", "expected_document": "entregas-e-intentos", "must_contain": [["una vez", "1 vez", "una sola", "primera"]]}
+{"id": "rag-09", "target": "ask", "kind": "answerable", "question": "¿Puedo reprogramar la entrega sin pagar?", "expected_document": "entregas-e-intentos", "must_contain": [["una vez", "1 vez", "una sola", "primera"], ["habiles"]]}
 {"id": "rag-10", "target": "ask", "kind": "answerable", "question": "¿Cuál es la indemnización máxima por paquete?", "expected_document": "devoluciones", "must_contain": [["50.000", "50000"]]}
 {"id": "rag-11", "target": "ask", "kind": "answerable", "question": "¿Quién paga la devolución de un paquete al remitente?", "expected_document": "devoluciones", "must_contain": [["remitente"]]}
 {"id": "rag-12", "target": "ask", "kind": "answerable", "question": "¿Puedo rechazar un paquete que ya abrí?", "expected_document": "devoluciones", "must_contain": [["no"]]}

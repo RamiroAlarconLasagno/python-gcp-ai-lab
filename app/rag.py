@@ -88,6 +88,8 @@ class AskResult:
     retrieved: list[db.RetrievedChunk]
     invalid_sources: list[Citation] = field(default_factory=list)
     usage: list[llm.Usage] = field(default_factory=list)
+    # Los TOP_K más similares antes del umbral (incluye los descartados), para las trazas.
+    candidates: list[db.RetrievedChunk] = field(default_factory=list)
 
 
 def load_prompt(version: str) -> str:
@@ -96,15 +98,27 @@ def load_prompt(version: str) -> str:
     return _COMMENT.sub("", text).strip()
 
 
+async def search(
+    client: genai.Client, *, embedding_model: str, question: str
+) -> tuple[list[db.RetrievedChunk], llm.Usage]:
+    """Embebe la pregunta y devuelve los TOP_K fragmentos más similares, sin umbral."""
+    vectors, usage = await llm.embed(
+        client, model=embedding_model, texts=[llm.query_text(question)]
+    )
+    return await db.search_chunks(vectors[0], limit=TOP_K), usage
+
+
+def above_threshold(chunks: list[db.RetrievedChunk]) -> list[db.RetrievedChunk]:
+    """Los fragmentos que superan MIN_SIMILARITY, en el mismo orden (de más a menos similar)."""
+    return [c for c in chunks if c.similarity >= MIN_SIMILARITY]
+
+
 async def retrieve(
     client: genai.Client, *, embedding_model: str, question: str
 ) -> tuple[list[db.RetrievedChunk], llm.Usage]:
     """Embebe la pregunta y devuelve los fragmentos que superan MIN_SIMILARITY."""
-    vectors, usage = await llm.embed(
-        client, model=embedding_model, texts=[llm.query_text(question)]
-    )
-    chunks = await db.search_chunks(vectors[0], limit=TOP_K)
-    return [c for c in chunks if c.similarity >= MIN_SIMILARITY], usage
+    candidates, usage = await search(client, embedding_model=embedding_model, question=question)
+    return above_threshold(candidates), usage
 
 
 def format_chunks(chunks: list[db.RetrievedChunk]) -> str:
@@ -123,11 +137,12 @@ async def ask(
     Si ningún fragmento supera el umbral, responde INSUFFICIENT sin llamar al
     modelo. Las fuentes que cita el modelo se validan contra las recuperadas.
     """
-    chunks, embed_usage = await retrieve(
+    candidates, embed_usage = await search(
         client, embedding_model=embedding_model, question=question
     )
+    chunks = above_threshold(candidates)
     if not chunks:
-        return AskResult(INSUFFICIENT, [], False, [], usage=[embed_usage])
+        return AskResult(INSUFFICIENT, [], False, [], usage=[embed_usage], candidates=candidates)
 
     prompt = f"{format_chunks(chunks)}\n\nPregunta del usuario: {question}"
     output, usage = await llm.generate_structured(
@@ -142,5 +157,5 @@ async def ask(
     invalid = [s for s in output.sources if (s.document, s.section) not in retrieved]
     unique = list({(s.document, s.section): s for s in valid}.values())
     if not output.sufficient or not output.answer.strip() or not unique:
-        return AskResult(INSUFFICIENT, [], False, chunks, invalid, [embed_usage, usage])
-    return AskResult(output.answer.strip(), unique, True, chunks, invalid, [embed_usage, usage])
+        return AskResult(INSUFFICIENT, [], False, chunks, invalid, [embed_usage, usage], candidates)
+    return AskResult(output.answer.strip(), unique, True, chunks, invalid, [embed_usage, usage], candidates)
