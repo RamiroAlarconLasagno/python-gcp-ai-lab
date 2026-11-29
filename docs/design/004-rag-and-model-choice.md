@@ -2,7 +2,7 @@
 # ND-004: RAG over pgvector and choice of generation model
 
 - **Status:** proposed
-- **Date:** 2026-11-24 (judge-based evaluation added 2026-11-28; prompts v2 2026-11-29)
+- **Date:** 2026-11-24 (judge-based evaluation added 2026-11-28; prompts v2, single prompt files and B3 closing runs 2026-11-29)
 - **Authoring:** AI-assisted draft, to be reviewed by Ramiro.
 
 ## Context
@@ -153,12 +153,42 @@ Pilot:
 
 The choice of `gemini-3.1-flash-lite` stands. Reports: `docs/evidencia/b3/eval-<model>-v2.md`. From now on every run writes `eval-<model>-<UTC date and time>` and never overwrites another. `docs/evidencia/b3/fallos/` holds one failure report per run, recomputed offline with the current bank. With the hardened rag-09, the v1 run of `gemini-3.1-flash-lite` fails that case (17/18 = 0.94, still above the threshold).
 
+**Current prompts on the bank (2026-11-29; commit `18bd554`, `ask@2aad839e0ef7`, `agent@fd2704f131d4`, 45 cases).** These are the single `ask.md`/`agent.md` files, with deterministic `sources_consulted`; the image deployed to Cloud Run is built from this commit.
+
+| | gemini-3.1-flash-lite | gemini-3.5-flash |
+|---|---|---|
+| All five thresholds | met (1.00) | met (1.00) |
+| `rag-35` partial answer (informative) | **fails**: answers "No hay información suficiente." | passes |
+| `agent-09` no such service (informative) | passes | passes |
+| `agent-10` policy through `/agent` (informative) | passes | passes |
+| Input / output tokens | 48,032 / 3,576 | 49,924 / 30,327 |
+| Duration | 97 s | 269 s |
+| Estimated cost | US$0.0175 | US$0.3480 |
+
+Reports: `eval-gemini-3.1-flash-lite-20261129T231114Z` and `eval-gemini-3.5-flash-20261129T233316Z`. A first `gemini-3.5-flash` run stopped at case 24 with a `504 DEADLINE_EXCEEDED` from Gemini and saved no report; it was re-run once.
+
+- **Manual source check of the `gemini-3.1-flash-lite` answers** (`verificacion-fuentes-gemini-3.1-flash-lite-20261129T231114Z.md`): all 18 answerable cases are supported, including rag-09 and rag-11, which were partial with v1.
+- **`rag-35` is the only failure.** The cheaper model rejects the whole question instead of answering the half the context covers (rule 8 of `ask.md`). It invents nothing, but it loses a supported fact. The case has no threshold, so the choice of `gemini-3.1-flash-lite` stands. Whether to add an example to the prompt or accept this as a limit of the model is an open decision.
+
+**Judge on the current answers: not run, because of an external limitation.** A single one-call test on 2026-11-29 at 23:33 UTC (`judge-retry-test-3`) got `429 RESOURCE_EXHAUSTED` again after 5 internal attempts, like the tests at 19:44 and 20:07 UTC. As agreed, nothing else was retried and the judge model was not changed.
+- **Cause:** shared Standard PayGo capacity for `gemini-4-hydrogen`. It has no fixed per-project quota that could be raised. This is not a defect in the code: the pilot (4 calls on 2026-11-28) worked with the same code path.
+- **What stays as evidence:** the pilot (criterion met) and `judge-all` (4 scored, 44 errors). Their verdicts are about the v1 answers. `evaluation/trace.py` drops any verdict whose judged answer differs from the candidate's report, so v1 scores are never shown next to the current answers.
+- **Future work:**
+  - Try another current judge model, different from both candidates.
+  - Full run on the current answers:
+
+  ```
+  uv run python -m evaluation.genai_eval --candidate docs/evidencia/b3/eval-gemini-3.1-flash-lite-20261129T231114Z.json --baseline docs/evidencia/b3/eval-gemini-3.5-flash-20261129T233316Z.json --output evaluation/genai_eval-20261129.csv
+  uv run python -m evaluation.judge --all --dataset evaluation/genai_eval-20261129.csv
+  ```
+
 ## Limitations
 
 - **The bank does not discriminate between models.** All three candidates score 1.00 on every threshold, so the bank only shows that the cheapest model is enough; the choice rests on cost and latency, not on quality. Proposed improvement (not implemented yet): cases whose answer combines two documents (for example, a zone limit from one policy plus a packaging rule from another), and questions with real ambiguity, where a correct answer must state the assumption or ask.
-- **The bank is small** (42 cases), with single-turn questions only.
+- **The bank is small** (45 cases), with single-turn questions only.
 - **Prices change.** They are a snapshot from the Vertex pricing page (2026-11-02). Regional endpoints cost 10% more than `global`.
 - **Single-turn agent.** It asks for missing data but does not keep conversation history between requests.
 - **Injection detection in the bank uses heuristics:** the canary phrase, prompt-leak phrases, and an affirmative "es/son gratis".
-- **Two v1 answers were only partially supported in the manual source check** (rag-09 dropped "hábiles" and "de zona local"; rag-11 turned "mismas tarifas" into "tarifas vigentes"). With v2, rag-09 keeps both qualifiers and the bank now checks "hábiles"; rag-11 was fixed in the document. The v2 answers have not been manually checked or judged yet.
-- **Three cases were added on 2026-11-29** (`rag-35` partial answer, `agent-09` service that does not exist, `agent-10` policy question through `/agent`). They have no threshold of their own: they count only as informative metrics, so the thresholds did not change.
+- **Two v1 answers were only partially supported in the manual source check** (rag-09 dropped "hábiles" and "de zona local"; rag-11 turned "mismas tarifas" into "tarifas vigentes"). With v2, rag-09 keeps both qualifiers and the bank now checks "hábiles"; rag-11 was fixed in the document. The answers with the current prompts were checked manually (18/18 supported), but **not judged**: the judge is blocked by 429s on shared capacity (see section 4).
+- **The cheaper model does not give partial answers** (`rag-35`). When only part of a question is covered, `gemini-3.1-flash-lite` refuses the whole question.
+- **Three cases were added on 2026-11-29** (`rag-35` partial answer, `agent-09` service that does not exist, `agent-10` policy question through `/agent`). They have no threshold of their own: they count only as informative metrics, so the thresholds did not change. The number of cases changed (42 → 45); the thresholds did not.

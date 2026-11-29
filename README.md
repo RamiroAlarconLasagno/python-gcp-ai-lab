@@ -21,7 +21,7 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 3.2 | Fictional policies in Markdown, chunking by section | local | [docs/etapas/3.2.md](docs/etapas/3.2.md) |
 | 3.3 | Embeddings and pgvector index (HNSW), hash-based ingestion job | verified in GCP | [docs/etapas/3.3.md](docs/etapas/3.3.md) |
 | 3.4 | RAG assistant `POST /ask` with sources and a similarity threshold | verified in GCP | [docs/etapas/3.4.md](docs/etapas/3.4.md) |
-| 3.5 | Evaluation bank (42 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
+| 3.5 | Evaluation bank (45 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
 | 3.6 | Agent `POST /agent` with `search_policies` and `get_quote` | verified in GCP | [docs/etapas/3.6.md](docs/etapas/3.6.md) |
 | 4.x+ | Operations, CI/CD | pending | |
 
@@ -131,7 +131,8 @@ Lint and types: `uv run ruff check .` and `uv run mypy app`.
 
 ```
 uv run python -m evaluation.run --model gemini-3.1-flash-lite           # needs the local db migrated and ingested
-uv run python -m evaluation.run --model gemini-3.1-flash-lite --reprice # recompute the cost after editing prices.toml
+uv run python -m evaluation.run --model gemini-3.1-flash-lite --reprice docs/evidencia/b3/<report>.json # recompute the cost after editing prices.toml
+uv run python -m evaluation.failures docs/evidencia/b3/<report>.json   # offline failure report in docs/evidencia/b3/fallos/
 ```
 
-Cases are in `evaluation/cases.jsonl`, and the thresholds in `evaluation/thresholds.toml`, committed before the first run. The script writes `docs/evidencia/b3/eval-<model>.md` and `.json` with tokens and estimated cost, and exits with code 1 if any metric is below its threshold.
+Cases are in `evaluation/cases.jsonl`, and the thresholds in `evaluation/thresholds.toml`, committed before the first run. The script writes `docs/evidencia/b3/eval-<model>-<UTC date and time>.md` and `.json` with tokens, estimated cost, the git commit and the sha256 of each prompt. It never overwrites an earlier run, and exits with code 1 if any metric is below its threshold.
