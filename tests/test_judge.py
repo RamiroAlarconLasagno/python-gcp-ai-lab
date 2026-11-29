@@ -131,8 +131,8 @@ async def test_write_report_shows_errors_apart(tmp_path: Any, monkeypatch: pytes
     }
     judge.write_report(payload)
     md = (tmp_path / "judge-pilot.md").read_text(encoding="utf-8")
-    assert "| rag-x | cand_a | ok | 1 | 0 | hábiles |" in md
-    assert "| rag-x | cand_b | error | - | - | APIError" in md
+    assert "| rag-x | cand_a | ok | 1 | 1 | 0 | hábiles |" in md
+    assert "| rag-x | cand_b | error | 1 | - | - | APIError" in md
     assert json.loads((tmp_path / "judge-pilot.json").read_text(encoding="utf-8"))["errors"] == 1
 
 
@@ -157,7 +157,7 @@ def test_summary_ignores_errors_and_skipped() -> None:
     ]
     out = judge.summary(results)
     assert out["cand_a"] == {"candidate": "gemini-3.1-flash-lite", "scored": 2, "errors": 1,
-                             "skipped": 0, "grounding": 1.0, "completeness": 0.5}
+                             "skipped": 0, "not_run": 0, "grounding": 1.0, "completeness": 0.5}
     assert out["cand_b"]["grounding"] is None
     assert out["cand_b"]["skipped"] == 1
 
@@ -165,3 +165,81 @@ def test_summary_ignores_errors_and_skipped() -> None:
 def test_full_run_reads_every_row_and_pilot_only_two() -> None:
     assert len(judge.load_rows(None)) == 26
     assert [r["case_id"] for r in judge.load_rows(judge.PILOT_CASES)] == ["rag-01", "rag-09"]
+
+
+RESOURCE_EXHAUSTED = {"error": {"code": 429, "message": "Resource exhausted. Please try again later.",
+                                "status": "RESOURCE_EXHAUSTED"}}
+
+
+class ScriptedModels(FakeModels):
+    """Cada elemento es una respuesta o una excepción a lanzar, en orden."""
+
+    def __init__(self, script: list[Any]) -> None:
+        super().__init__()
+        self.script = list(script)
+
+    async def generate_content(self, **kwargs: Any) -> types.GenerateContentResponse:
+        self.generate_calls.append(kwargs)
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item  # type: ignore[no-any-return]
+
+
+class Sleeps:
+    def __init__(self) -> None:
+        self.calls: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.calls.append(seconds)
+
+
+def exhausted() -> genai_errors.APIError:
+    return genai_errors.APIError(429, RESOURCE_EXHAUSTED)
+
+
+async def test_429_is_retried_with_backoff_then_scored() -> None:
+    models = ScriptedModels([exhausted(), exhausted(), verdict_response(VERDICT)])
+    sleeps = Sleeps()
+    result = await judge.judge_one(fake_client(models), make_row(), "cand_a", sleeps)
+    assert result["status"] == "ok"
+    assert sleeps.calls == [10, 20]
+    assert [a["error"]["code"] if a["error"] else None for a in result["attempts"]] == [429, 429, None]
+    retry = models.generate_calls[0]["config"].http_options.retry_options
+    assert retry.attempts == 1  # sin reintentos del SDK: los cuenta el script
+
+
+async def test_persistent_429_ends_as_error_with_full_detail() -> None:
+    models = ScriptedModels([exhausted() for _ in range(5)])
+    sleeps = Sleeps()
+    result = await judge.judge_one(fake_client(models), make_row(), "cand_a", sleeps)
+    assert result["status"] == "error"
+    assert result["verdict"] is None
+    assert sleeps.calls == list(judge.BACKOFF_S)
+    assert len(result["attempts"]) == 5
+    assert result["error_detail"] == {"type": "APIError", "code": 429, "status": "RESOURCE_EXHAUSTED",
+                                      "message": "Resource exhausted. Please try again later."}
+
+
+async def test_run_calls_pauses_and_stops_after_consecutive_failures() -> None:
+    models = ScriptedModels([genai_errors.APIError(400, {"error": {"code": 400, "message": "bad"}})] * 3)
+    sleeps = Sleeps()
+    plan = [(make_row(), "cand_a")] * 3 + [(make_row(context=""), "cand_b"), (make_row(), "cand_b")]
+    results = await judge.run_calls(fake_client(models), plan, sleeps)
+    assert [r["status"] for r in results] == ["error", "error", "error", "not_run", "not_run"]
+    assert sleeps.calls == [judge.PAUSE_S, judge.PAUSE_S]  # entre las 3 llamadas reales
+    assert len(models.generate_calls) == 3
+
+
+def test_retry_plan_reruns_only_failed_and_keeps_ok() -> None:
+    previous = {"run": "2026-11-29T00:28:29Z", "results": [
+        {"case_id": "rag-01", "label": "cand_a", "status": "ok"},
+        {"case_id": "rag-02", "label": "cand_a", "status": "error"},
+        {"case_id": "rag-19", "label": "cand_a", "status": "skipped"},
+        {"case_id": "rag-03", "label": "cand_b", "status": "not_run"},
+    ]}
+    rows = {c: make_row() for c in ("rag-01", "rag-02", "rag-03", "rag-19")}
+    carried, pending = judge.retry_plan(previous, rows, None)
+    assert pending == [1, 3]
+    assert all(r["previous_run"] == "2026-11-29T00:28:29Z" for r in carried)
+    assert judge.retry_plan(previous, rows, 1)[1] == [1]

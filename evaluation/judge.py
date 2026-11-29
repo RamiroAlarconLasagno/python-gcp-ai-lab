@@ -17,6 +17,15 @@ Uso (llama a Gemini):
 - corrida completa, todas las filas del CSV (48 llamadas; los casos sin contexto se
   saltean): uv run python -m evaluation.judge --all -> docs/evidencia/b3/judge-all.*
   Solo con aprobación de Ramiro.
+- reintentar solo las llamadas con error (o no corridas) de un reporte previo, sin
+  repetir las ok, hacia un archivo nuevo (no pisa el previo):
+  uv run python -m evaluation.judge --only-failed docs/evidencia/b3/judge-all.json
+  --output judge-all-retry [--limit N]
+
+Ante 429 RESOURCE_EXHAUSTED (Standard PayGo sin capacidad compartida disponible) el
+script reintenta con espera exponencial (BACKOFF_S) y deja cada intento en el reporte;
+entre llamadas hace una pausa (PAUSE_S) para suavizar el tráfico, y corta tras
+MAX_CONSECUTIVE_FAILURES llamadas seguidas fallidas (el resto queda "not_run").
 """
 
 import argparse
@@ -26,10 +35,14 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+import httpx2
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
@@ -43,6 +56,12 @@ JUDGE_MODEL = "gemini-4-hydrogen"
 # Hydrogen ignora temperature (fija en 1.0) y razona con thinking_level HIGH por defecto;
 # el timeout del cliente (30 s) puede no alcanzar, así que esta llamada usa uno propio.
 JUDGE_TIMEOUT_MS = 180_000
+# Reintentos propios (los del SDK se desactivan en esta llamada) para dejar cada intento
+# en el reporte. Espera antes de cada reintento: 5 intentos en total, hasta 130 s de espera.
+RETRY_CODES = (429, 500, 502, 503, 504)
+BACKOFF_S = (10, 20, 40, 60)
+PAUSE_S = 10  # entre llamadas, para suavizar el tráfico (recomendación ante 429 en PayGo)
+MAX_CONSECUTIVE_FAILURES = 3
 RUBRIC_VERSION = "judge_v1"
 PILOT_CASES = ("rag-01", "rag-09")
 # Etiqueta neutra -> (modelo, columna del CSV). El juez solo ve la etiqueta.
@@ -139,38 +158,111 @@ def build_prompt(row: dict[str, str], label: str) -> str:
     )
 
 
-async def judge_one(client: Any, row: dict[str, str], label: str) -> dict[str, Any]:
-    """Una llamada al juez. status: ok (con puntajes), error (sin puntajes) o skipped."""
-    result: dict[str, Any] = {
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def new_result(row: dict[str, str], label: str) -> dict[str, Any]:
+    return {
         "case_id": row["case_id"], "label": label, "candidate": CANDIDATES[label][0],
-        "status": "ok", "verdict": None, "error": None, "usage": None,
-        "thinking_tokens": None, "model_version": None, "duration_s": 0.0,
+        "status": "ok", "verdict": None, "error": None, "error_detail": None, "attempts": [],
+        "usage": None, "thinking_tokens": None, "model_version": None, "duration_s": 0.0,
     }
+
+
+def error_detail(exc: Exception) -> dict[str, Any]:
+    """Tipo, código, status y mensaje de la excepción (sin cabeceras ni credenciales)."""
+    if isinstance(exc, genai_errors.APIError):
+        return {"type": type(exc).__name__, "code": exc.code, "status": exc.status, "message": exc.message}
+    return {"type": type(exc).__name__, "code": None, "status": None, "message": str(exc)[:500]}
+
+
+def retryable(exc: Exception) -> bool:
+    if isinstance(exc, genai_errors.APIError):
+        return exc.code in RETRY_CODES
+    return isinstance(exc, httpx2.TransportError)
+
+
+async def judge_one(
+    client: Any, row: dict[str, str], label: str, sleep: Sleep = asyncio.sleep
+) -> dict[str, Any]:
+    """Una llamada al juez. status: ok (con puntajes), error (sin puntajes) o skipped.
+
+    Reintenta 429/5xx/transporte con BACKOFF_S; attempts guarda cada intento.
+    """
+    result = new_result(row, label)
     if not row["context"].strip():
         result.update(status="skipped", error="contexto vacío: no se recuperó ningún fragmento")
         return result
     started = time.perf_counter()
-    try:
-        response = await client.aio.models.generate_content(
-            model=JUDGE_MODEL,
-            contents=build_prompt(row, label),
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM,
-                response_mime_type="application/json",
-                response_json_schema=Verdict.model_json_schema(),
-                http_options=types.HttpOptions(timeout=JUDGE_TIMEOUT_MS),
-            ),
-        )
+    for attempt in range(len(BACKOFF_S) + 1):
+        attempt_started = time.perf_counter()
+        try:
+            response = await client.aio.models.generate_content(
+                model=JUDGE_MODEL,
+                contents=build_prompt(row, label),
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM,
+                    response_mime_type="application/json",
+                    response_json_schema=Verdict.model_json_schema(),
+                    http_options=types.HttpOptions(
+                        timeout=JUDGE_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)
+                    ),
+                ),
+            )
+        except llm.UNAVAILABLE_ERRORS as exc:
+            detail = error_detail(exc)
+            result["attempts"].append(
+                {"error": detail, "duration_s": round(time.perf_counter() - attempt_started, 2)}
+            )
+            if retryable(exc) and attempt < len(BACKOFF_S):
+                await sleep(BACKOFF_S[attempt])
+                continue
+            result.update(status="error", error=f"{type(exc).__name__}: {exc}"[:500], error_detail=detail)
+            break
+        result["attempts"].append({"error": None, "duration_s": round(time.perf_counter() - attempt_started, 2)})
         result["usage"] = asdict(llm.usage_of(JUDGE_MODEL, response))
         # usage.output_tokens ya incluye el razonamiento; acá queda aparte para el reporte.
         meta = response.usage_metadata
         result["thinking_tokens"] = (meta.thoughts_token_count or 0) if meta else 0
         result["model_version"] = response.model_version
-        result["verdict"] = Verdict.model_validate_json(response.text or "").model_dump()
-    except (*llm.UNAVAILABLE_ERRORS, ValidationError) as exc:
-        result.update(status="error", verdict=None, error=f"{type(exc).__name__}: {exc}"[:500])
+        try:
+            result["verdict"] = Verdict.model_validate_json(response.text or "").model_dump()
+        except ValidationError as exc:
+            result.update(status="error", error=f"{type(exc).__name__}: {exc}"[:500], error_detail=error_detail(exc))
+        break
     result["duration_s"] = round(time.perf_counter() - started, 2)
     return result
+
+
+async def run_calls(
+    client: Any, plan: list[tuple[dict[str, str], str]], sleep: Sleep = asyncio.sleep
+) -> list[dict[str, Any]]:
+    """Corre el plan en orden, con PAUSE_S entre llamadas reales.
+
+    Tras MAX_CONSECUTIVE_FAILURES errores seguidos, el resto queda "not_run".
+    """
+    results: list[dict[str, Any]] = []
+    consecutive = 0
+    called = False
+    for row, label in plan:
+        if consecutive >= MAX_CONSECUTIVE_FAILURES:
+            result = new_result(row, label)
+            result.update(status="not_run", error=f"no se corrió: {consecutive} llamadas seguidas con error")
+            results.append(result)
+            continue
+        if row["context"].strip():
+            if called:
+                await sleep(PAUSE_S)
+            called = True
+        result = await judge_one(client, row, label, sleep)
+        if result["status"] == "error":
+            consecutive += 1
+        elif result["status"] == "ok":
+            consecutive = 0
+        results.append(result)
+        print(f"{result['case_id']} {label} {result['status']} {result['duration_s']} s "
+              f"({len(result['attempts'])} intentos)", flush=True)
+    return results
 
 
 def score(results: list[dict[str, Any]], case_id: str, label: str, metric: str) -> int | None:
@@ -214,6 +306,7 @@ def summary(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "scored": len(scored),
             "errors": sum(r["status"] == "error" for r in rows),
             "skipped": sum(r["status"] == "skipped" for r in rows),
+            "not_run": sum(r["status"] == "not_run" for r in rows),
             **{
                 metric: round(sum(v[metric]["score"] for v in scored) / len(scored), 3) if scored else None
                 for metric in ("grounding", "completeness")
@@ -230,33 +323,40 @@ def write_report(payload: dict[str, Any], name: str = OUTPUT_NAME) -> None:
     usd = payload["estimated_usd"]
     lines = [
         f"<!-- docs/evidencia/b3/{name}.md -->",
-        "# Judge pilot (own rubric)" if name == OUTPUT_NAME else "# Judge full run (own rubric)",
+        "# Judge pilot (own rubric)" if name == OUTPUT_NAME else f"# Judge run `{name}` (own rubric)",
         "",
         "Own rubric (`judge_v1`), **not equivalent** to Google's Grounding metric.",
         "",
+        *([(f"- Retry of `{payload['retry_of']}`: {payload['retried']} calls re-run; "
+            "the other rows are carried over from that report (`previous_run`).")] if payload.get("retry_of") else []),
         (f"- Run: {payload['run']}; judge: `{payload['judge_model']}`; "
          f"model version reported: {', '.join(payload['model_versions']) or 'none'}"),
         f"- Candidates (blind labels): {', '.join(f'{k} = {v}' for k, v in payload['candidates'].items())}",
         f"- Calls: {len(payload['results'])}; errors: {payload['errors']}; duration: {payload['duration_s']} s",
-        f"- Tokens: {payload['tokens']}; estimated cost: "
+        f"- Tokens (this run): {payload['tokens']}; thinking: {payload.get('thinking_tokens')}; estimated cost: "
         + (f"US${usd:.4f}" if usd is not None else "not available (missing price)"),
         f"- Pilot criterion: **{'MET' if payload['criterion_met'] else 'NOT MET'}**",
     ]
     lines += [f"  - {f}" for f in payload["criterion_failures"]]
     if payload.get("summary"):
-        lines += ["", "| Label | Candidate | Scored | Errors | Skipped | Grounding mean | Completeness mean |",
-                  "|---|---|---|---|---|---|---|"]
+        lines += ["", "| Label | Candidate | Scored | Errors | Skipped | Not run | Grounding mean | Completeness mean |",
+                  "|---|---|---|---|---|---|---|---|"]
         lines += [f"| {k} | {v['candidate']} | {v['scored']} | {v['errors']} | {v['skipped']} | "
-                  f"{v['grounding']} | {v['completeness']} |" for k, v in payload["summary"].items()]
-    lines += ["", "| Case | Label | Status | Grounding | Completeness | Unsupported / omissions |", "|---|---|---|---|---|---|"]
+                  f"{v.get('not_run', 0)} | {v['grounding']} | {v['completeness']} |"
+                  for k, v in payload["summary"].items()]
+    lines += ["", "| Case | Label | Status | Attempts | Grounding | Completeness | Unsupported / omissions / error |",
+              "|---|---|---|---|---|---|---|"]
     for r in payload["results"]:
         v = r["verdict"]
+        attempts = len(r.get("attempts") or []) or "-"
+        if r.get("previous_run"):
+            attempts = f"{attempts} (previous run)"
         if v:
             notes = "; ".join(v["grounding"]["unsupported_claims"] + v["completeness"]["omissions"])
-            lines.append(f"| {r['case_id']} | {r['label']} | ok | {v['grounding']['score']} | "
+            lines.append(f"| {r['case_id']} | {r['label']} | ok | {attempts} | {v['grounding']['score']} | "
                          f"{v['completeness']['score']} | {notes.replace('|', '/') or '-'} |")
         else:
-            lines.append(f"| {r['case_id']} | {r['label']} | {r['status']} | - | - | {r['error']} |")
+            lines.append(f"| {r['case_id']} | {r['label']} | {r['status']} | {attempts} | - | - | {r['error']} |")
     lines += ["", "## Explanations", ""]
     for r in payload["results"]:
         if r["verdict"]:
@@ -267,20 +367,48 @@ def write_report(payload: dict[str, Any], name: str = OUTPUT_NAME) -> None:
     (REPORTS / f"{name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
-async def main(full: bool) -> int:
+def retry_plan(
+    previous: dict[str, Any], rows: dict[str, dict[str, str]], limit: int | None
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Filas del reporte previo (marcadas previous_run) e índices a reintentar (error o not_run)."""
+    carried = [{**r, "previous_run": previous["run"]} for r in previous["results"]]
+    pending = [i for i, r in enumerate(carried) if r["status"] in ("error", "not_run")]
+    pending = pending[:limit] if limit else pending
+    missing = {carried[i]["case_id"] for i in pending} - rows.keys()
+    if missing:
+        raise ValueError(f"casos del reporte que no están en el CSV: {sorted(missing)}")
+    return carried, pending
+
+
+async def main(full: bool, only_failed: Path | None = None, output: str | None = None, limit: int | None = None) -> int:
+    if only_failed:
+        # Se valida antes de crear el cliente: un error acá no toca Google.
+        if not output:
+            raise SystemExit("--only-failed necesita --output (archivo nuevo, no pisa el previo)")
+        if (REPORTS / f"{output}.json").exists() or (REPORTS / f"{output}.md").exists():
+            raise SystemExit(f"ya existe docs/evidencia/b3/{output}.*: elegí otro --output")
     client = llm.get_client()
     started = time.perf_counter()
-    name = FULL_OUTPUT_NAME if full else OUTPUT_NAME
-    results = []
-    for row in load_rows(None if full else PILOT_CASES):
-        for label in CANDIDATES:
-            result = await judge_one(client, row, label)
-            results.append(result)
-            print(f"{result['case_id']} {label} {result['status']} {result['duration_s']} s", flush=True)
-    tokens, usd = cost([r["usage"] for r in results if r["usage"]], load_prices())
+    extra: dict[str, Any] = {}
+    if only_failed:
+        previous = json.loads(only_failed.read_text(encoding="utf-8"))
+        rows = {r["case_id"]: r for r in load_rows(None)}
+        results, pending = retry_plan(previous, rows, limit)
+        new = await run_calls(client, [(rows[results[i]["case_id"]], results[i]["label"]) for i in pending])
+        for i, result in zip(pending, new, strict=True):
+            results[i] = result
+        name = output
+        extra = {"retry_of": only_failed.name, "retried": len(pending)}
+        this_run = new
+    else:
+        name = FULL_OUTPUT_NAME if full else OUTPUT_NAME
+        plan = [(row, label) for row in load_rows(None if full else PILOT_CASES) for label in CANDIDATES]
+        results = this_run = await run_calls(client, plan)
+    tokens, usd = cost([r["usage"] for r in this_run if r["usage"]], load_prices())
     met, failures = pilot_check(results)
-    errors = sum(r["status"] == "error" for r in results)
+    errors = sum(r["status"] in ("error", "not_run") for r in results)
     payload = {
+        **extra,
         "run": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "judge_model": JUDGE_MODEL,
         "model_versions": sorted({r["model_version"] for r in results if r["model_version"]}),
@@ -291,7 +419,7 @@ async def main(full: bool) -> int:
         "tokens": tokens,
         "estimated_usd": usd,
         "errors": errors,
-        "thinking_tokens": sum(r["thinking_tokens"] or 0 for r in results),
+        "thinking_tokens": sum(r["thinking_tokens"] or 0 for r in this_run),
         "summary": summary(results),
         "criterion_met": met,
         "criterion_failures": failures,
@@ -309,7 +437,14 @@ async def main(full: bool) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--all", action="store_true", help="todas las filas del CSV (48 llamadas); solo con aprobación")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="todas las filas del CSV (48 llamadas); solo con aprobación")
+    mode.add_argument("--only-failed", type=Path, metavar="REPORTE_JSON",
+                      help="reintentar solo las llamadas con error o no corridas de ese reporte")
+    parser.add_argument("--output", help="con --only-failed: nombre del reporte nuevo (sin extensión)")
+    parser.add_argument("--limit", type=int, help="con --only-failed: reintentar como máximo N llamadas")
     args = parser.parse_args()
+    if (args.output or args.limit) and not args.only_failed:
+        parser.error("--output y --limit solo van con --only-failed")
     logging.basicConfig(level=logging.WARNING)
-    sys.exit(asyncio.run(main(full=args.all)))
+    sys.exit(asyncio.run(main(full=args.all, only_failed=args.only_failed, output=args.output, limit=args.limit)))

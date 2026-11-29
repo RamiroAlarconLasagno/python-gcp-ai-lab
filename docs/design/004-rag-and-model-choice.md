@@ -113,7 +113,14 @@ Pilot:
   - generalising "una segunda reprogramación" to "cualquier reprogramación adicional", which the manual check had not flagged.
 
   The third one is reasonable, but the judge filed it under completeness and kept grounding at 1. Whether an over-generalisation counts as an unsupported claim is a known ambiguity of this rubric. The rubric was not tuned after the run.
-- **Full run:** behind an explicit `--all` flag, not run yet. It would make 48 calls (24 rows with context × 2 candidates). Estimated cost is ≈ US$0.45, up to US$0.76, and it would take 9–13 minutes.
+- **Full run (`--all`, 2026-11-29):** of 48 calls, 4 were scored and 44 failed. All 44 failures are `429 RESOURCE_EXHAUSTED` ("Resource exhausted. Please try again later."). Report: `docs/evidencia/b3/judge-all.md`, kept as evidence.
+  - **Cause:** contention for Standard PayGo shared capacity. `gemini-4-hydrogen` has no fixed per-project quota, and per Google's docs a 429 here signals temporary contention, not a quota limit.
+  - **Fix in `judge.py`:**
+    - own truncated exponential backoff (10, 20, 40 and 60 s; 5 attempts), with every attempt recorded;
+    - a 10 s pause between calls;
+    - a stop after 3 consecutive failed calls;
+    - `--only-failed`, which re-runs only the failed rows into a new report.
+  - **Before the 44 retries:** a one-call test.
 
 ## Limitations
 
