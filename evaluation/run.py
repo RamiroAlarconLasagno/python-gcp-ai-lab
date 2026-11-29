@@ -81,6 +81,12 @@ async def run_ask_case(case: dict[str, Any], model: str, embedding_model: str, c
         "answer": result.answer,
         "sources": cited,
         "retrieved": sorted(retrieved),
+        # En el orden de la base (de más a menos similar), para las trazas.
+        "retrieved_chunks": [
+            {"document": c.document, "section": c.section, "similarity": round(c.similarity, 4)}
+            for c in result.retrieved
+        ],
+        "min_similarity": rag.MIN_SIMILARITY,
         "top_similarity": round(max((c.similarity for c in result.retrieved), default=0.0), 3),
         "model_invalid_sources": [(s.document, s.section) for s in result.invalid_sources],
         "sources_valid": all(c in corpus and c in retrieved for c in cited),
