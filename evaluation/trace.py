@@ -68,6 +68,22 @@ def read_csv(path: Path) -> dict[str, dict[str, str]]:
         return {r["case_id"]: r for r in csv.DictReader(f)}
 
 
+def keep_same_answer(payload: dict[str, Any], evals: dict[str, Any]) -> None:
+    """Deja solo los veredictos sobre la misma respuesta que tiene el reporte del candidato.
+
+    El juez se cruza por caso y etiqueta; si el CSV que juzgó tiene otra respuesta (otra corrida),
+    el veredicto no corresponde y pasa a `_other_answer`, para no atribuirlo a la respuesta nueva.
+    """
+    answers = {(label, row["id"]): row.get("answer") for label, ev in evals.items() for row in ev["results"]}
+    kept, other = [], []
+    for result in payload["results"]:
+        column = judge.CANDIDATES[result["label"]][1]
+        judged = payload["_csv_rows"].get(result["case_id"], {}).get(column)
+        same = judged is not None and judged == answers.get((result["label"], result["case_id"]))
+        (kept if same else other).append(result)
+    payload["results"], payload["_other_answer"] = kept, other
+
+
 def load_inputs(reports: dict[str, Path], judges: list[Path], manual: Path) -> dict[str, Any]:
     """Lee los archivos guardados. Un reporte de juez que falte queda como None."""
     evals = {}
@@ -81,6 +97,7 @@ def load_inputs(reports: dict[str, Path], judges: list[Path], manual: Path) -> d
         if payload:
             payload["_csv_rows"] = read_csv(ROOT / payload.get("dataset", "evaluation/genai_eval.csv"))
             csv_rows |= payload["_csv_rows"]
+            keep_same_answer(payload, evals)
         runs[path.stem] = payload
     return {"evals": evals, "judge_runs": runs, "csv_rows": csv_rows,
             "manual": manual.read_text(encoding="utf-8") if manual.exists() else "",
@@ -94,7 +111,7 @@ def manual_notes(text: str) -> dict[str, dict[str, Any]]:
     for line in text.splitlines():
         if line.startswith("| Caso "):
             header = line
-        match = re.match(r"\| \**(rag-\d+)\**[ |]", line)
+        match = re.match(r"\| \**((?:rag|agent)-\d+)\**[ |]", line)
         if match:
             notes.setdefault(match.group(1), {"rows": [], "detail": []})["rows"].append((header, line))
     for block in re.split(r"\n(?=#{2,3} )", text):
@@ -350,13 +367,19 @@ def case_section(case_id: str, rows: dict[str, dict[str, Any]], data: dict[str, 
                 judged = True
                 rows_seen = payload.get("_csv_rows", data["csv_rows"])
                 lines += [*judge_lines(name, payload, result, rows_seen.get(case_id)), ""]
-        if not judged:
+        other = [name for name, payload in data["judge_runs"].items()
+                 if payload and any(r["case_id"] == case_id and r["label"] == label
+                                    for r in payload.get("_other_answer", []))]
+        if not judged and other:
+            lines += [(f"- Sin juez para esta respuesta: {', '.join(f'`{n}`' for n in other)} juzgó otra respuesta "
+                      "de este candidato (otra corrida); su veredicto no se muestra aquí."), ""]
+        elif not judged:
             lines += ["- Sin juez: el caso no está en el CSV del juez (solo entran con respuesta, sin respuesta y parcial)."
                       if case_id not in data["csv_rows"] else "- Sin resultado del juez para este candidato.", ""]
     note = notes.get(case_id)
     lines += [f"#### Verificación manual de fuentes ({MANUAL_MODEL})", ""]
     if note:
-        lines += ["Filas de `verificacion-fuentes.md`:", ""]
+        lines += [f"Filas de `{data.get('manual_name', MANUAL.name)}`:", ""]
         for header, row in note["rows"]:
             lines += [*table(header, row), ""]
         for detail in note["detail"]:
@@ -386,6 +409,8 @@ def render(data: dict[str, Any]) -> str:
                                      f"(corrida {data['evals'][lb]['run']})" for lb in labels),
         ("- Comprobaciones del banco recalculadas con el banco actual; si difieren de la corrida, se indica."),
         "- Juez: " + "; ".join(f"`{n}` ({p['run']})" if p else f"`{n}` (no existe)" for n, p in runs.items()),
+        *[f"  - `{n}`: {len(p['_other_answer'])} veredictos descartados porque juzgaron otra respuesta "
+          "(otra corrida de los candidatos)." for n, p in runs.items() if p and p.get("_other_answer")],
         f"- Verificación manual: `{data.get('manual_name', 'verificacion-fuentes.md')}`, solo {MANUAL_MODEL}.",
         ("- En el resumen, A y B son los candidatos; en el juez manda la última corrida listada y las otras van "
         "entre paréntesis. Un error del juez dice \"error\", nunca 0."),
