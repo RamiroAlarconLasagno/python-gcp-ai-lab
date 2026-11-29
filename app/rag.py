@@ -13,7 +13,6 @@ from app import db, llm
 
 POLICIES_DIR: Final = Path(__file__).resolve().parent.parent / "policies"
 PROMPTS_DIR: Final = Path(__file__).with_name("prompts")
-ASK_PROMPT_VERSION: Final = "ask_v1"
 INSUFFICIENT: Final = "No hay información suficiente."
 TOP_K: Final = 4
 # Similitud coseno mínima para usar un fragmento. Calibrada con preguntas que no
@@ -130,7 +129,7 @@ def format_chunks(chunks: list[db.RetrievedChunk]) -> str:
 
 
 async def ask(
-    client: genai.Client, *, model: str, embedding_model: str, question: str
+    client: genai.Client, *, model: str, embedding_model: str, question: str, prompt_version: str
 ) -> AskResult:
     """Responde una pregunta con las políticas recuperadas.
 
@@ -148,7 +147,7 @@ async def ask(
     output, usage = await llm.generate_structured(
         client,
         model=model,
-        system=load_prompt(ASK_PROMPT_VERSION),
+        system=load_prompt(prompt_version),
         prompt=prompt,
         schema=ModelAnswer,
     )

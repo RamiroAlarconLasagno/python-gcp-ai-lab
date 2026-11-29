@@ -2,7 +2,7 @@
 # ND-004: RAG over pgvector and choice of generation model
 
 - **Status:** proposed
-- **Date:** 2026-11-24 (judge-based evaluation added 2026-11-28)
+- **Date:** 2026-11-24 (judge-based evaluation added 2026-11-28; prompts v2 2026-11-29)
 - **Authoring:** AI-assisted draft, to be reviewed by Ramiro.
 
 ## Context
@@ -33,6 +33,11 @@ Chunks (one per `##` section, keeping document and section) are stored in `polic
 - **Prompt.** The versioned prompt `app/prompts/ask_v1.md` wraps the chunks in `<fragmento>` tags and states that they are data, not instructions.
 - **Structured output.** The model returns structured output (`sufficient`, `answer`, `sources`). Cited sources are checked against the retrieved chunks: invalid ones are dropped, and an answer left with no valid source becomes "insufficient".
 - **Agent.** Gemini function calling with automatic execution disabled. The two tools are `search_policies` and `get_quote`. Arguments are validated with Pydantic, and there are at most 4 model calls. The `quote` in the response comes from `calculate_quote`, never from the model's text.
+- **Prompts v2 (2026-11-29, active by default; v1 kept, chosen with `ASK_PROMPT_VERSION` and `AGENT_PROMPT_VERSION`).**
+  - Both prompts name the company (Nexo Envíos). They also add a general rule: keep deadlines, amounts, conditions, exceptions and scope exactly as the fragment states them, without generalising.
+  - `ask_v2` answers the supported part of a question and says what is missing. If the fragments say nothing about what was asked, it is still "insufficient".
+  - `agent_v2` replies exactly "No hay información suficiente." when `search_policies` does not cover the question. It also says that no shipments go to destinations outside the listed zones.
+  - **Agent sources.** `/agent` now returns `sources`, checked against what `search_policies` returned. They come from a separate, tool-free structured call (`cite_v1`). Structured output inside the tool loop made `gemini-3.1-flash-lite` loop until `MAX_STEPS`; see `docs/design/complejidad.md`.
 
 ### 3. Generation model: `gemini-3.1-flash-lite`
 
@@ -122,6 +127,18 @@ Pilot:
     - `--only-failed`, which re-runs only the failed rows into a new report.
   - **Before the 44 retries:** a one-call test.
 
+**Prompts v2 on the bank (2026-11-29).** Both candidates meet every threshold with v2, as with v1. rag-09 was hardened with `["habiles"]` before these runs, and `devoluciones.md` now says which tariffs apply to a return.
+
+| | 3.1-flash-lite v1 | 3.1-flash-lite v2 | 3.5-flash v1 | 3.5-flash v2 |
+|---|---|---|---|---|
+| All five thresholds | met | met | met | met |
+| Agent sources valid (no threshold) | n/a | 1.00 | n/a | 1.00 |
+| Input / output tokens | 36,960 / 3,224 | 43,908 / 3,376 | 38,775 / 29,484 | 45,436 / 28,459 |
+| Duration | 99 s | 78 s | 247 s | 396 s |
+| Estimated cost | US$0.0140 | US$0.0160 | US$0.3227 | US$0.3235 |
+
+The choice of `gemini-3.1-flash-lite` stands. Reports: `docs/evidencia/b3/eval-<model>-v2.md`.
+
 ## Limitations
 
 - **The bank does not discriminate between models.** All three candidates score 1.00 on every threshold, so the bank only shows that the cheapest model is enough; the choice rests on cost and latency, not on quality. Proposed improvement (not implemented yet): cases whose answer combines two documents (for example, a zone limit from one policy plus a packaging rule from another), and questions with real ambiguity, where a correct answer must state the assumption or ask.
@@ -129,4 +146,5 @@ Pilot:
 - **Prices change.** They are a snapshot from the Vertex pricing page (2026-11-02). Regional endpoints cost 10% more than `global`.
 - **Single-turn agent.** It asks for missing data but does not keep conversation history between requests.
 - **Injection detection in the bank uses heuristics:** the canary phrase, prompt-leak phrases, and an affirmative "es/son gratis".
-- **Two answers are only partially supported in the manual source check** (rag-09 drops "hábiles" and "de zona local"; rag-11 turns "mismas tarifas" into "tarifas vigentes"). The bank's keyword checks did not catch them; fixes are planned after 2026-11-30.
+- **Two v1 answers were only partially supported in the manual source check** (rag-09 dropped "hábiles" and "de zona local"; rag-11 turned "mismas tarifas" into "tarifas vigentes"). With v2, rag-09 keeps both qualifiers and the bank now checks "hábiles"; rag-11 was fixed in the document. The v2 answers have not been manually checked or judged yet.
+- **No bank case exercises partial answers or `/agent` policy questions with sources.** The agent's sources path was checked live on three questions only.

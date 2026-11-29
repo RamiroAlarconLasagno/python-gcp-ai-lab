@@ -5,7 +5,7 @@ Documento ficticio del laboratorio. Cubre la devolución al remitente y los recl
 
 ## Devolución al remitente
 
-Un paquete vuelve al remitente cuando no se pudo entregar y nadie lo retiró de la sucursal, o cuando el destinatario lo rechaza. La devolución se cobra al remitente con una **cotización nueva**, calculada con las mismas tarifas, desde el destino hacia el origen.
+Un paquete vuelve al remitente cuando no se pudo entregar y nadie lo retiró de la sucursal, o cuando el destinatario lo rechaza. La devolución se cobra al remitente con una **cotización nueva**, calculada con las tarifas vigentes el día de la devolución (no las del envío original), desde el destino hacia el origen.
 
 ## Rechazo del destinatario
 

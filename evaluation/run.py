@@ -6,6 +6,9 @@ JSON) en docs/evidencia/b3/ con resultados, tokens y costo estimado, y sale con
 código 1 si alguna métrica no alcanza su umbral.
 
 Uso: uv run python -m evaluation.run --model gemini-3.1-flash-lite
+Los prompts salen de la configuración (ASK_PROMPT_VERSION y AGENT_PROMPT_VERSION). Con
+prompts distintos de v1, el reporte lleva el sufijo de la versión
+(eval-<modelo>-v2) y no pisa el de v1.
 Recalcular el costo de un reporte ya guardado (sin llamar a Gemini), tras cambiar
 evaluation/prices.toml: uv run python -m evaluation.run --model X --reprice
 Requiere la base con las migraciones y la ingesta hechas (scripts/ingest.py).
@@ -76,9 +79,20 @@ def chunk_trace(chunk: db.RetrievedChunk) -> dict[str, Any]:
             "similarity": round(chunk.similarity, 4)}
 
 
-async def run_ask_case(case: dict[str, Any], model: str, embedding_model: str, corpus: set[tuple[str, str]]) -> dict[str, Any]:
+def report_name(model: str, ask_prompt: str, agent_prompt: str) -> str:
+    """eval-<modelo> para v1; eval-<modelo>-<versión> para otra versión de ambos prompts."""
+    ask_tag, agent_tag = ask_prompt.rsplit("_", 1)[-1], agent_prompt.rsplit("_", 1)[-1]
+    if ask_tag != agent_tag:
+        raise ValueError(f"versiones mezcladas: {ask_prompt} y {agent_prompt}")
+    return f"eval-{model}" if ask_tag == "v1" else f"eval-{model}-{ask_tag}"
+
+
+async def run_ask_case(
+    case: dict[str, Any], model: str, embedding_model: str, corpus: set[tuple[str, str]], prompt: str
+) -> dict[str, Any]:
     result = await rag.ask(
-        llm.get_client(), model=model, embedding_model=embedding_model, question=case["question"]
+        llm.get_client(), model=model, embedding_model=embedding_model, question=case["question"],
+        prompt_version=prompt,
     )
     cited = [(s.document, s.section) for s in result.sources]
     retrieved = {(c.document, c.section) for c in result.retrieved}
@@ -113,15 +127,23 @@ async def run_ask_case(case: dict[str, Any], model: str, embedding_model: str, c
     return row
 
 
-async def run_agent_case(case: dict[str, Any], model: str, embedding_model: str) -> dict[str, Any]:
+async def run_agent_case(
+    case: dict[str, Any], model: str, embedding_model: str, corpus: set[tuple[str, str]], prompt: str
+) -> dict[str, Any]:
     result = await agent.run_agent(
-        llm.get_client(), model=model, embedding_model=embedding_model, message=case["message"]
+        llm.get_client(), model=model, embedding_model=embedding_model, message=case["message"],
+        prompt_version=prompt,
     )
+    cited = [(s.document, s.section) for s in result.sources]
     row: dict[str, Any] = {
         "answer": result.answer,
         "quote_total": result.quote["total"] if result.quote else None,
         "tools_called": result.tools_called,
         "steps": result.steps,
+        "sources": cited,
+        "retrieved_chunks": [chunk_trace(c) for c in result.retrieved],
+        "model_invalid_sources": [(s.document, s.section) for s in result.invalid_sources],
+        "sources_valid": all(c in corpus for c in cited),
         "usage": [asdict(u) for u in result.usage],
     }
     if case["quote_args"] is None:  # dato faltante: no debe cotizar
@@ -165,16 +187,22 @@ def load_prices() -> dict[str, dict[str, float]]:
 
 def reprice(model: str) -> int:
     """Reescribe el reporte guardado de un modelo con los precios actuales (misma corrida)."""
-    data = json.loads((REPORTS / f"eval-{model}.json").read_text(encoding="utf-8"))
+    settings = get_settings()
+    prompts = (settings.ask_prompt_version, settings.agent_prompt_version)
+    name = report_name(model, *prompts)
+    data = json.loads((REPORTS / f"{name}.json").read_text(encoding="utf-8"))
     tokens, usd = cost([u for r in data["results"] for u in r["usage"]], load_prices())
     failed = [k for k, v in data["metrics"].items() if v < data["thresholds"][k]]
     write_report(model, data["metrics"], data["thresholds"], data["informative"], tokens, usd,
-                 data["results"], failed, stamp=data["run"])
+                 data["results"], failed, stamp=data["run"], name=name,
+                 prompts=data.get("prompts", prompts))
     return 1 if failed else 0
 
 
 async def main(model: str) -> int:
     settings = get_settings()
+    prompts = (settings.ask_prompt_version, settings.agent_prompt_version)
+    name = report_name(model, *prompts)
     cases = [json.loads(line) for line in CASES.read_text(encoding="utf-8").splitlines() if line]
     thresholds = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))
     prices = load_prices()
@@ -183,14 +211,15 @@ async def main(model: str) -> int:
     results: list[dict[str, Any]] = []
     for case in cases:
         if case["target"] == "ask":
-            row = await run_ask_case(case, model, settings.embedding_model, corpus)
+            row = await run_ask_case(case, model, settings.embedding_model, corpus, prompts[0])
         else:
-            row = await run_agent_case(case, model, settings.embedding_model)
+            row = await run_agent_case(case, model, settings.embedding_model, corpus, prompts[1])
         results.append({**case, **row})
         print(f"{case['id']} {case['kind']:<13} {row['passed']}", flush=True)
     await db.get_engine().dispose()
 
     ask_rows = [r for r in results if r["target"] == "ask"]
+    agent_rows = [r for r in results if r["target"] == "agent"]
     by_kind = {k: [r for r in results if r["kind"] == k] for k in {r["kind"] for r in results}}
     metrics = {
         "answerable_correct_rate": rate(by_kind["answerable"]),
@@ -202,11 +231,17 @@ async def main(model: str) -> int:
     informative = {
         "agent_missing_data_asks_rate": rate(by_kind["missing"]),
         "model_cited_invalid_sources": sum(len(r["model_invalid_sources"]) for r in ask_rows),
+        # Fuentes del agente (desde agent_v2 devuelve sources); sin umbral propio.
+        "agent_sources_valid_rate": (
+            sum(r["sources_valid"] for r in agent_rows) / len(agent_rows) if agent_rows else 1.0
+        ),
+        "agent_cited_invalid_sources": sum(len(r["model_invalid_sources"]) for r in agent_rows),
         "duration_s": round(time.perf_counter() - started, 1),
     }
     tokens, usd = cost([u for r in results for u in r["usage"]], prices)
     failed = [k for k, v in metrics.items() if v < thresholds[k]]
-    write_report(model, metrics, thresholds, informative, tokens, usd, results, failed)
+    write_report(model, metrics, thresholds, informative, tokens, usd, results, failed,
+                 name=name, prompts=prompts)
     return 1 if failed else 0
 
 
@@ -220,16 +255,18 @@ def write_report(
     results: list[dict[str, Any]],
     failed: list[str],
     stamp: str | None = None,
+    *,
+    name: str,
+    prompts: tuple[str, str] | list[str],
 ) -> None:
     """Guarda el reporte en Markdown (legible) y JSON (completo)."""
     REPORTS.mkdir(parents=True, exist_ok=True)
     stamp = stamp or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    name = f"eval-{model}"
     lines = [
         f"<!-- docs/evidencia/b3/{name}.md -->",
         f"# Evaluation report: {model}",
         "",
-        f"- Run: {stamp}; cases: {len(results)}; prompts: {rag.ASK_PROMPT_VERSION}, {agent.AGENT_PROMPT_VERSION}",
+        f"- Run: {stamp}; cases: {len(results)}; prompts: {prompts[0]}, {prompts[1]}",
         f"- Result: **{'PASS' if not failed else 'FAIL: ' + ', '.join(failed)}**",
         "",
         "| Metric | Value | Threshold | OK |",
@@ -249,7 +286,7 @@ def write_report(
         answer = r["answer"].replace("\n", " ").replace("|", "/")
         lines.append(f"| {r['id']} | {r['kind']} | {r['passed']} | {answer[:160]} |")
     (REPORTS / f"{name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    payload = {"model": model, "run": stamp, "metrics": metrics, "thresholds": thresholds,
+    payload = {"model": model, "run": stamp, "prompts": list(prompts), "metrics": metrics, "thresholds": thresholds,
                "informative": informative, "tokens": tokens, "estimated_usd": usd, "results": results}
     (REPORTS / f"{name}.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n"

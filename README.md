@@ -1,7 +1,7 @@
 <!-- README.md -->
 # python-gcp-ai-lab
 
-Portfolio lab: a fictional shipping quote service (prices in ARS) plus an assistant that answers questions about fictional shipping policies (RAG over pgvector) and a small agent that can quote a shipment, using Gemini on Google Cloud.
+Portfolio lab: a shipping quote service (prices in ARS) for Nexo Envíos, a fictional company, plus an assistant that answers questions about fictional shipping policies (RAG over pgvector) and a small agent that can quote a shipment, using Gemini on Google Cloud.
 
 ## Stage status
 
@@ -58,7 +58,8 @@ curl.exe -X POST http://localhost:8000/agent -H "Content-Type: application/json"
 ```
 
 - `/ask` returns `answer`, `sources` (document and section), `model` and `prompt_version`. When no policy chunk is similar enough it answers "No hay información suficiente." without calling the model.
-- `/agent` returns `answer`, `quote` (always computed by the quoting code, never by the model), `tools_called` and `steps` (at most 4).
+- `/agent` returns `answer`, `quote` (always computed by the quoting code, never by the model), `sources` (policy sections the answer relies on, checked against what `search_policies` returned), `tools_called` and `steps` (at most 4).
+- The active prompts are set by `ASK_PROMPT_VERSION` and `AGENT_PROMPT_VERSION` (files in `app/prompts/`).
 - If Gemini is unavailable (timeout, quota), both return 503 `llm_unavailable`.
 
 The model choice and the retrieval design are in [docs/design/004-rag-and-model-choice.md](docs/design/004-rag-and-model-choice.md).

@@ -106,3 +106,10 @@ def test_candidates_give_similarity_below_threshold() -> None:
     md = trace.render(data({"cand_a": [row]}, []))
     assert "| rag-19 | sin respuesta | 0.591 (bajo el umbral) |" in md
     assert "  | 1 | d | s | 7 | 0.5912 | no |" in md
+
+
+def test_report_name_keeps_v1_and_suffixes_other_versions() -> None:
+    from evaluation.run import report_name
+
+    assert report_name("m", "ask_v1", "agent_v1") == "eval-m"
+    assert report_name("m", "ask_v2", "agent_v2") == "eval-m-v2"

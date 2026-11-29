@@ -159,6 +159,7 @@ class AgentResponse(BaseModel):
 
     answer: str
     quote: dict[str, object] | None
+    sources: list[rag.Citation]
     tools_called: list[str]
     steps: int
     model: str
@@ -184,6 +185,7 @@ async def ask(request: AskRequest) -> AskResponse:
             model=settings.generation_model,
             embedding_model=settings.embedding_model,
             question=request.question,
+            prompt_version=settings.ask_prompt_version,
         )
     except llm.UNAVAILABLE_ERRORS as error:
         raise llm_unavailable(error) from error
@@ -191,7 +193,7 @@ async def ask(request: AskRequest) -> AskResponse:
         answer=result.answer,
         sources=result.sources,
         model=settings.generation_model,
-        prompt_version=rag.ASK_PROMPT_VERSION,
+        prompt_version=settings.ask_prompt_version,
     )
 
 
@@ -205,14 +207,16 @@ async def run_agent(request: AgentRequest) -> AgentResponse:
             model=settings.generation_model,
             embedding_model=settings.embedding_model,
             message=request.message,
+            prompt_version=settings.agent_prompt_version,
         )
     except llm.UNAVAILABLE_ERRORS as error:
         raise llm_unavailable(error) from error
     return AgentResponse(
         answer=result.answer,
         quote=result.quote,
+        sources=result.sources,
         tools_called=result.tools_called,
         steps=result.steps,
         model=settings.generation_model,
-        prompt_version=agent.AGENT_PROMPT_VERSION,
+        prompt_version=settings.agent_prompt_version,
     )
