@@ -11,10 +11,15 @@ Juez ciego: recibe case_id y una etiqueta neutra (cand_a / cand_b), nunca el nom
 modelo ni la respuesta esperada. La correspondencia etiqueta -> modelo vive solo acá y en
 el reporte. Una llamada fallida se guarda como error, nunca como puntaje 0.
 
-Uso (llama a Gemini; 4 llamadas): uv run python -m evaluation.judge
-Salida: docs/evidencia/b3/judge-pilot.json y .md.
+Uso (llama a Gemini):
+- piloto, rag-01 y rag-09 (4 llamadas): uv run python -m evaluation.judge
+  -> docs/evidencia/b3/judge-pilot.json y .md
+- corrida completa, todas las filas del CSV (48 llamadas; los casos sin contexto se
+  saltean): uv run python -m evaluation.judge --all -> docs/evidencia/b3/judge-all.*
+  Solo con aprobación de Ramiro.
 """
 
+import argparse
 import asyncio
 import csv
 import json
@@ -33,6 +38,7 @@ from evaluation.run import REPORTS, ROOT, cost, load_prices
 
 DATASET = ROOT / "evaluation" / "genai_eval.csv"
 OUTPUT_NAME = "judge-pilot"
+FULL_OUTPUT_NAME = "judge-all"
 JUDGE_MODEL = "gemini-4-hydrogen"
 # Hydrogen ignora temperature (fija en 1.0) y razona con thinking_level HIGH por defecto;
 # el timeout del cliente (30 s) puede no alcanzar, así que esta llamada usa uno propio.
@@ -138,7 +144,7 @@ async def judge_one(client: Any, row: dict[str, str], label: str) -> dict[str, A
     result: dict[str, Any] = {
         "case_id": row["case_id"], "label": label, "candidate": CANDIDATES[label][0],
         "status": "ok", "verdict": None, "error": None, "usage": None,
-        "model_version": None, "duration_s": 0.0,
+        "thinking_tokens": None, "model_version": None, "duration_s": 0.0,
     }
     if not row["context"].strip():
         result.update(status="skipped", error="contexto vacío: no se recuperó ningún fragmento")
@@ -156,6 +162,9 @@ async def judge_one(client: Any, row: dict[str, str], label: str) -> dict[str, A
             ),
         )
         result["usage"] = asdict(llm.usage_of(JUDGE_MODEL, response))
+        # usage.output_tokens ya incluye el razonamiento; acá queda aparte para el reporte.
+        meta = response.usage_metadata
+        result["thinking_tokens"] = (meta.thoughts_token_count or 0) if meta else 0
         result["model_version"] = response.model_version
         result["verdict"] = Verdict.model_validate_json(response.text or "").model_dump()
     except (*llm.UNAVAILABLE_ERRORS, ValidationError) as exc:
@@ -187,21 +196,41 @@ def pilot_check(results: list[dict[str, Any]]) -> tuple[bool, list[str]]:
     return not failures, failures
 
 
-def load_rows(case_ids: tuple[str, ...]) -> list[dict[str, str]]:
+def load_rows(case_ids: tuple[str, ...] | None) -> list[dict[str, str]]:
+    """Filas del CSV: las de case_ids, o todas si es None."""
     with DATASET.open(encoding="utf-8", newline="") as f:
         rows = {r["case_id"]: r for r in csv.DictReader(f)}
-    return [rows[c] for c in case_ids]
+    return list(rows.values()) if case_ids is None else [rows[c] for c in case_ids]
 
 
-def write_report(payload: dict[str, Any]) -> None:
-    """Guarda judge-pilot.json (completo) y judge-pilot.md (legible)."""
-    (REPORTS / f"{OUTPUT_NAME}.json").write_text(
+def summary(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Por candidato: llamadas con puntaje, errores, salteadas y media de cada métrica."""
+    out: dict[str, dict[str, Any]] = {}
+    for label, (model, _column) in CANDIDATES.items():
+        rows = [r for r in results if r["label"] == label]
+        scored = [r["verdict"] for r in rows if r["verdict"]]
+        out[label] = {
+            "candidate": model,
+            "scored": len(scored),
+            "errors": sum(r["status"] == "error" for r in rows),
+            "skipped": sum(r["status"] == "skipped" for r in rows),
+            **{
+                metric: round(sum(v[metric]["score"] for v in scored) / len(scored), 3) if scored else None
+                for metric in ("grounding", "completeness")
+            },
+        }
+    return out
+
+
+def write_report(payload: dict[str, Any], name: str = OUTPUT_NAME) -> None:
+    """Guarda <name>.json (completo) y <name>.md (legible)."""
+    (REPORTS / f"{name}.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n"
     )
     usd = payload["estimated_usd"]
     lines = [
-        f"<!-- docs/evidencia/b3/{OUTPUT_NAME}.md -->",
-        "# Judge pilot (own rubric)",
+        f"<!-- docs/evidencia/b3/{name}.md -->",
+        "# Judge pilot (own rubric)" if name == OUTPUT_NAME else "# Judge full run (own rubric)",
         "",
         "Own rubric (`judge_v1`), **not equivalent** to Google's Grounding metric.",
         "",
@@ -214,6 +243,11 @@ def write_report(payload: dict[str, Any]) -> None:
         f"- Pilot criterion: **{'MET' if payload['criterion_met'] else 'NOT MET'}**",
     ]
     lines += [f"  - {f}" for f in payload["criterion_failures"]]
+    if payload.get("summary"):
+        lines += ["", "| Label | Candidate | Scored | Errors | Skipped | Grounding mean | Completeness mean |",
+                  "|---|---|---|---|---|---|---|"]
+        lines += [f"| {k} | {v['candidate']} | {v['scored']} | {v['errors']} | {v['skipped']} | "
+                  f"{v['grounding']} | {v['completeness']} |" for k, v in payload["summary"].items()]
     lines += ["", "| Case | Label | Status | Grounding | Completeness | Unsupported / omissions |", "|---|---|---|---|---|---|"]
     for r in payload["results"]:
         v = r["verdict"]
@@ -230,14 +264,15 @@ def write_report(payload: dict[str, Any]) -> None:
             lines.append(f"  completeness: {r['verdict']['completeness']['explanation']}")
     lines += ["", "## Judge system prompt", "", "```", SYSTEM.rstrip(), "```",
               "", "## Judge user prompt template", "", "```", PROMPT_TEMPLATE, "```"]
-    (REPORTS / f"{OUTPUT_NAME}.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    (REPORTS / f"{name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
-async def main() -> int:
+async def main(full: bool) -> int:
     client = llm.get_client()
     started = time.perf_counter()
+    name = FULL_OUTPUT_NAME if full else OUTPUT_NAME
     results = []
-    for row in load_rows(PILOT_CASES):
+    for row in load_rows(None if full else PILOT_CASES):
         for label in CANDIDATES:
             result = await judge_one(client, row, label)
             results.append(result)
@@ -251,19 +286,21 @@ async def main() -> int:
         "model_versions": sorted({r["model_version"] for r in results if r["model_version"]}),
         "rubric_version": RUBRIC_VERSION,
         "candidates": {k: v[0] for k, v in CANDIDATES.items()},
-        "cases": list(PILOT_CASES),
+        "cases": sorted({r["case_id"] for r in results}),
         "duration_s": round(time.perf_counter() - started, 1),
         "tokens": tokens,
         "estimated_usd": usd,
         "errors": errors,
+        "thinking_tokens": sum(r["thinking_tokens"] or 0 for r in results),
+        "summary": summary(results),
         "criterion_met": met,
         "criterion_failures": failures,
         "system_prompt": SYSTEM,
         "prompt_template": PROMPT_TEMPLATE,
         "results": results,
     }
-    write_report(payload)
-    print(f"\nReporte: docs/evidencia/b3/{OUTPUT_NAME}.md; errores: {errors}; "
+    write_report(payload, name)
+    print(f"\nReporte: docs/evidencia/b3/{name}.md; errores: {errors}; "
           f"criterio: {'CUMPLIDO' if met else 'NO CUMPLIDO'}")
     for f in failures:
         print(f"  - {f}")
@@ -271,5 +308,8 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--all", action="store_true", help="todas las filas del CSV (48 llamadas); solo con aprobación")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
-    sys.exit(asyncio.run(main()))
+    sys.exit(asyncio.run(main(full=args.all)))

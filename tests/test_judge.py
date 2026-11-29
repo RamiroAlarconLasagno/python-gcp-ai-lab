@@ -134,3 +134,34 @@ async def test_write_report_shows_errors_apart(tmp_path: Any, monkeypatch: pytes
     assert "| rag-x | cand_a | ok | 1 | 0 | hábiles |" in md
     assert "| rag-x | cand_b | error | - | - | APIError" in md
     assert json.loads((tmp_path / "judge-pilot.json").read_text(encoding="utf-8"))["errors"] == 1
+
+
+async def test_thinking_tokens_recorded_apart() -> None:
+    response = verdict_response(VERDICT)
+    assert response.usage_metadata is not None
+    response.usage_metadata.thoughts_token_count = 25
+    result = await judge.judge_one(fake_client(FakeModels([response])), make_row(), "cand_a")
+    assert result["thinking_tokens"] == 25
+    assert result["usage"]["output_tokens"] == 65  # salida + razonamiento, como se cobra
+
+
+def test_summary_ignores_errors_and_skipped() -> None:
+    def scored(label: str, g: int, c: int) -> dict[str, Any]:
+        verdict = {"grounding": {"score": g}, "completeness": {"score": c}}
+        return {"label": label, "status": "ok", "verdict": verdict}
+
+    results = [
+        scored("cand_a", 1, 0), scored("cand_a", 1, 1),
+        {"label": "cand_a", "status": "error", "verdict": None},
+        {"label": "cand_b", "status": "skipped", "verdict": None},
+    ]
+    out = judge.summary(results)
+    assert out["cand_a"] == {"candidate": "gemini-3.1-flash-lite", "scored": 2, "errors": 1,
+                             "skipped": 0, "grounding": 1.0, "completeness": 0.5}
+    assert out["cand_b"]["grounding"] is None
+    assert out["cand_b"]["skipped"] == 1
+
+
+def test_full_run_reads_every_row_and_pilot_only_two() -> None:
+    assert len(judge.load_rows(None)) == 26
+    assert [r["case_id"] for r in judge.load_rows(judge.PILOT_CASES)] == ["rag-01", "rag-09"]

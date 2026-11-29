@@ -91,7 +91,29 @@ How the judge is run:
 Pilot:
 - **Cases:** rag-01 and rag-09, with both candidates (4 calls).
 - **Acceptance criterion, fixed before the run:** completeness = 0 for rag-09 on `gemini-3.1-flash-lite`, which drops "hábiles" and "de zona local", and 1/1 on rag-01 for both candidates.
-- **Results:** `docs/evidencia/b3/judge-pilot.md` (pending the run).
+- **Results (2026-11-28):** `docs/evidencia/b3/judge-pilot.md`. **The criterion was met**, with 0 errors. The judge reported model version `gemini-4-hydrogen`.
+
+  | | |
+  |---|---|
+  | Calls | 4 |
+  | Duration | 45.9 s |
+  | Tokens | 5,013 input, 3,913 output (thinking included) |
+  | Actual cost | US$0.0369 |
+
+  | Case | Candidate | Grounding | Completeness |
+  |---|---|---|---|
+  | rag-01 | `gemini-3.1-flash-lite` | 1 | 1 |
+  | rag-01 | `gemini-3.5-flash` | 1 | 1 |
+  | rag-09 | `gemini-3.1-flash-lite` | 1 | **0** |
+  | rag-09 | `gemini-3.5-flash` | 1 | 1 |
+
+- **rag-09 omissions on `gemini-3.1-flash-lite`:** the judge flagged three:
+  - missing "hábiles", which matches the manual check;
+  - missing "zona local", which also matches;
+  - generalising "una segunda reprogramación" to "cualquier reprogramación adicional", which the manual check had not flagged.
+
+  The third one is reasonable, but the judge filed it under completeness and kept grounding at 1. Whether an over-generalisation counts as an unsupported claim is a known ambiguity of this rubric. The rubric was not tuned after the run.
+- **Full run:** behind an explicit `--all` flag, not run yet. It would make 48 calls (24 rows with context × 2 candidates). Estimated cost is ≈ US$0.45, up to US$0.76, and it would take 9–13 minutes.
 
 ## Limitations
 
