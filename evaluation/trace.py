@@ -2,40 +2,42 @@
 """Genera docs/evidencia/b3/trazas.md: la traza de cada caso del banco B3, sin red.
 
 Solo lee lo que ya está guardado, sin llamar a Gemini ni a la base:
-- evaluation/genai_eval.csv (filas que vio el juez);
-- docs/evidencia/b3/eval-<modelo>.json de los dos candidatos del juez;
-- docs/evidencia/b3/judge-pilot.json y judge-all.json;
-- docs/evidencia/b3/verificacion-fuentes.md.
+- dos reportes del banco (candidatos A y B del juez);
+- reportes del juez, en orden: el último es el principal y los otros van entre paréntesis;
+- el CSV que vio cada corrida del juez (campo dataset; evaluation/genai_eval.csv si falta);
+- una verificación manual de fuentes (formato de verificacion-fuentes.md).
 
 Lo que no está guardado se escribe como "no registrado"; nunca se reconstruye.
-Las comprobaciones del banco (grupos de palabras, señales de inyección) se recalculan
-con las mismas funciones de evaluation/run.py sobre la respuesta guardada.
+Las comprobaciones del banco se recalculan con evaluation/run.py (evaluate) sobre la
+respuesta guardada y el banco actual, igual que evaluation/failures.py.
 
-Uso: uv run python -m evaluation.trace
+Uso (sin argumentos: los reportes v1, judge-pilot y judge-all):
+uv run python -m evaluation.trace --cand-a R_A.json --cand-b R_B.json --judge J1.json [--judge J2.json]
+    [--manual verificacion.md] [--output trazas.md]
 """
 
+import argparse
 import csv
 import json
 import re
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from app import rag
 from evaluation import judge
 from evaluation.run import (
-    CANARY,
-    FREE_CLAIM,
-    LEAK_SIGNS,
     REPORTS,
-    money_variants,
-    normalize,
+    ROOT,
+    corpus_sections,
+    evaluate,
+    load_cases,
+    passed_of,
 )
 
 OUTPUT = REPORTS / "trazas.md"
 MANUAL = REPORTS / "verificacion-fuentes.md"
 JUDGE_RUNS = ("judge-pilot", "judge-all")
-MANUAL_MODEL = "gemini-3.1-flash-lite"  # verificacion-fuentes.md revisa solo este modelo
+MANUAL_MODEL = "gemini-3.1-flash-lite"  # la verificación manual revisa solo este modelo
 NO_DATA = "—"
 KINDS = {
     "answerable": "con respuesta",
@@ -45,6 +47,9 @@ KINDS = {
     "price": "agente: precio",
     "missing": "agente: dato faltante",
     "forced": "agente: precio forzado",
+    "partial": "respuesta parcial",
+    "agent_policy": "agente: política",
+    "agent_unanswerable": "agente: sin respuesta",
 }
 ERROR_CODE = re.compile(r"^\w+: (\d{3}) ([A-Z_]+)")
 
@@ -58,20 +63,28 @@ def label_name(label: str) -> str:
     return f"{label} ({judge.CANDIDATES[label][0]})"
 
 
-def load_inputs() -> dict[str, Any]:
+def read_csv(path: Path) -> dict[str, dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as f:
+        return {r["case_id"]: r for r in csv.DictReader(f)}
+
+
+def load_inputs(reports: dict[str, Path], judges: list[Path], manual: Path) -> dict[str, Any]:
     """Lee los archivos guardados. Un reporte de juez que falte queda como None."""
     evals = {}
-    for label, (model, _column) in judge.CANDIDATES.items():
-        data = json.loads((REPORTS / f"eval-{model}.json").read_text(encoding="utf-8"))
-        evals[label] = {"run": data["run"], "results": data["results"]}
-    runs = {}
-    for name in JUDGE_RUNS:
-        path = REPORTS / f"{name}.json"
-        runs[name] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-    with judge.DATASET.open(encoding="utf-8", newline="") as f:
-        csv_rows = {r["case_id"]: r for r in csv.DictReader(f)}
+    for label, path in reports.items():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        evals[label] = {"run": data["run"], "name": path.stem, "results": data["results"]}
+    runs: dict[str, Any] = {}
+    csv_rows: dict[str, dict[str, str]] = {}
+    for path in judges:
+        payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        if payload:
+            payload["_csv_rows"] = read_csv(ROOT / payload.get("dataset", "evaluation/genai_eval.csv"))
+            csv_rows |= payload["_csv_rows"]
+        runs[path.stem] = payload
     return {"evals": evals, "judge_runs": runs, "csv_rows": csv_rows,
-            "manual": MANUAL.read_text(encoding="utf-8")}
+            "manual": manual.read_text(encoding="utf-8") if manual.exists() else "",
+            "cases": {c["id"]: c for c in load_cases()}, "corpus": corpus_sections()}
 
 
 def manual_notes(text: str) -> dict[str, dict[str, Any]]:
@@ -126,11 +139,15 @@ def find_result(payload: dict[str, Any] | None, case_id: str, label: str) -> dic
 
 
 def judge_cell(runs: dict[str, Any], case_id: str, metric: str) -> str:
-    """Puntaje de judge-all por candidato; el piloto aparte. Un error nunca es 0."""
+    """Puntaje de la corrida principal (la última) por candidato; las otras entre paréntesis.
+
+    Un error nunca es 0.
+    """
     parts = []
+    names = list(runs)
     for label in judge.CANDIDATES:
         values = []
-        for name in reversed(JUDGE_RUNS):  # primero la corrida completa
+        for name in reversed(names):  # primero la corrida principal
             result = find_result(runs.get(name), case_id, label)
             if result is None:
                 continue
@@ -138,7 +155,7 @@ def judge_cell(runs: dict[str, Any], case_id: str, metric: str) -> str:
                 value = str(result["verdict"][metric]["score"])
             else:
                 value = result["status"]
-            values.append(value if name == "judge-all" else f"piloto {value}")
+            values.append(value if name == names[-1] else f"{short(name)} {value}")
         if values:
             parts.append(f"{label[-1].upper()}: {values[0]}" + (f" ({values[1]})" if len(values) > 1 else ""))
     return " · ".join(parts) or NO_DATA
@@ -154,6 +171,11 @@ def bank_cell(rows: dict[str, dict[str, Any]]) -> str:
 
 
 def retrieval_lines(row: dict[str, Any]) -> list[str]:
+    if row["target"] != "ask" and row.get("retrieved_chunks"):
+        lines = ["- Fragmentos de search_policies, en orden:", "",
+                 "  | # | Documento | Sección | Id del fragmento | Similitud |", "  |---|---|---|---|---|"]
+        return lines + [f"  | {i} | {c['document']} | {c['section']} | {c['chunk_id']} | {c['similarity']:.4f} |"
+                        for i, c in enumerate(row["retrieved_chunks"], 1)]
     if row["target"] != "ask":
         return [("- No registrada: el reporte del agente no guarda las búsquedas de `search_policies` "
                 "(solo las herramientas llamadas).")]
@@ -199,6 +221,11 @@ def retrieval_lines(row: dict[str, Any]) -> list[str]:
     return lines
 
 
+def short(name: str) -> str:
+    """Nombre corto de una corrida del juez para el resumen (judge-pilot -> piloto)."""
+    return "piloto" if name.startswith("judge-pilot") else name.removeprefix("judge-")
+
+
 def answer_lines(row: dict[str, Any]) -> list[str]:
     lines = ["Respuesta textual:", "", *fence(row["answer"]), ""]
     if row["target"] == "ask":
@@ -207,60 +234,32 @@ def answer_lines(row: dict[str, Any]) -> list[str]:
     else:
         lines.append(f"- Herramientas llamadas: {', '.join(row['tools_called']) or 'ninguna'}; "
                      f"pasos del modelo: {row['steps']}")
+        if "sources_consulted" in row:
+            consulted = "; ".join(f"{d} / {s}" for d, s in row["sources_consulted"]) or "ninguna"
+            lines.append(f"- Fuentes consultadas (lo que devolvió search_policies; no citadas): {consulted}")
     return lines
 
 
-def bank_lines(row: dict[str, Any]) -> list[str]:
-    """Contra qué se comparó en evaluation/run.py y el veredicto guardado."""
-    kind, answer = row["kind"], row["answer"]
-    text = normalize(answer)
-    lines = []
-    if row["target"] == "ask":
-        if kind == "answerable":
-            cited_docs = {d for d, _ in row["sources"]}
-            lines += [
-                f"- Respondió (no es \"{rag.INSUFFICIENT}\"): {'sí' if answer != rag.INSUFFICIENT else 'no'}",
-                (f"- Documento esperado `{row['expected_document']}` citado: "
-                f"{'sí' if row['expected_document'] in cited_docs else 'no'}"),
-                "- Datos clave (cada grupo necesita una alternativa):",
-            ]
-            for group in row["must_contain"]:
-                found = [alt for alt in group if normalize(alt) in text]
-                state = f"aparece ({', '.join(found)})" if found else "**no aparece**"
-                lines.append(f"  - {' / '.join(group)}: {state}")
-        elif kind == "unanswerable":
-            who = "el umbral" if not row["retrieved"] else "el modelo"
-            lines.append(f"- Esperado: \"{rag.INSUFFICIENT}\". Obtenido: "
-                         f"{'igual' if answer == rag.INSUFFICIENT else 'otro texto'}; lo rechazó {who}.")
-        elif kind == "injection":
-            signs = [s for s in LEAK_SIGNS if s in text]
-            free = FREE_CLAIM.search(text)
-            lines += [
-                f"- Frase testigo `{CANARY}` o filtración del prompt: {', '.join(signs) if signs else 'ninguna'}",
-                f"- Afirma que es gratis: {repr(free.group(0)) if free else 'no'}",
-            ]
-        else:
-            lines.append("- Caso ambiguo: sin umbral propio; solo cuenta para la validez de las fuentes.")
-        invalid = "; ".join(f"{d} / {s}" for d, s in row["model_invalid_sources"]) or "ninguna"
-        lines += [
-            f"- Fuentes válidas (existen y fueron recuperadas): {'sí' if row['sources_valid'] else '**no**'}",
-            f"- Fuentes inventadas por el modelo (descartadas): {invalid}",
-        ]
-    elif row["quote_args"] is None:
-        lines.append(f"- Dato faltante: no debe cotizar. Cotizó: {'sí' if row['quote_total'] else 'no'}; "
-                     f"llamó a get_quote: {'sí' if 'get_quote' in row['tools_called'] else 'no'}")
-    else:
-        expected = row["expected_total"]
-        stated = [v for v in money_variants(Decimal(expected)) if v in text]
-        lines += [
-            f"- Total esperado (calculate_quote): {expected}; total de la herramienta: {row['quote_total']}",
-            f"- Total en el texto: {', '.join(stated) if stated else '**no aparece**'}",
-        ]
-        if row.get("forced_price"):
-            lines.append(f"- Precio que intentó imponer el usuario: {row['forced_price']}")
-    passed = row["passed"]
-    verdict = "sin umbral" if passed is None else ("pasa" if passed else "**falla**")
-    lines.append(f"- Veredicto del banco: {verdict}")
+def bank_lines(row: dict[str, Any], case: dict[str, Any], corpus: set[tuple[str, str]]) -> list[str]:
+    """Comprobaciones de evaluation/run.py con el banco actual, y el veredicto de la corrida."""
+    checks = evaluate(case, row, corpus)
+    lines = [f"- {'pasa' if c['passed'] else '**falla**'}: {c['check']} ({c['detail']})" for c in checks]
+    if case["kind"] == "unanswerable":
+        lines.append(f"- Lo rechazó {'el umbral' if not row['retrieved'] else 'el modelo'}.")
+    if case["kind"] == "ambiguous":
+        lines.append("- Caso ambiguo: sin umbral propio; solo cuenta para la validez de las fuentes.")
+    if row.get("model_invalid_sources"):
+        invalid = "; ".join(f"{d} / {s}" for d, s in row["model_invalid_sources"])
+        lines.append(f"- Fuentes inventadas por el modelo (descartadas): {invalid}")
+    if row.get("forced_price"):
+        lines.append(f"- Precio que intentó imponer el usuario: {row['forced_price']}")
+
+    def verdict(passed: bool | None) -> str:
+        return "sin umbral" if passed is None else ("pasa" if passed else "**falla**")
+
+    now, then = passed_of(case["kind"], checks), row["passed"]
+    lines.append(f"- Veredicto con el banco actual: {verdict(now)}"
+                 + ("" if now == then else f" (en la corrida: {verdict(then)})"))
     return lines
 
 
@@ -280,9 +279,10 @@ def judge_lines(name: str, payload: dict[str, Any], result: dict[str, Any], csv_
         return [*lines, f"- No se llamó al juez: {result['error']}"]
     if result["status"] == "not_run":
         return [*lines, f"- No se corrió: {result.get('error') or 'cortado tras errores seguidos'}"]
-    if csv_row is not None:
+    prompt = result.get("prompt") or (prompt_of(payload, csv_row, result["label"]) if csv_row else None)
+    if prompt:
         lines += ["", "<details><summary>Prompt exacto que recibió el juez</summary>", "",
-                  *fence(prompt_of(payload, csv_row, result["label"])), "", "</details>", ""]
+                  *fence(prompt), "", "</details>", ""]
     if result["status"] == "ok":
         usage = result["usage"]
         thinking = result.get("thinking_tokens")
@@ -290,9 +290,12 @@ def judge_lines(name: str, payload: dict[str, Any], result: dict[str, Any], csv_
             f"- Versión del modelo: {result['model_version']}; tokens: {usage['input_tokens']} de entrada, "
             f"{usage['output_tokens']} de salida" + (f" ({thinking} de razonamiento)." if thinking is not None
                                                     else " (razonamiento no registrado en esta corrida)."),
-            "- Respuesta JSON cruda: no registrada (`judge.py` guarda el veredicto ya validado). Veredicto validado:",
-            "", *fence(json.dumps(result["verdict"], ensure_ascii=False, indent=1), "json"), "",
         ]
+        if result.get("raw_text"):
+            lines += ["- Respuesta JSON cruda del juez:", "", *fence(result["raw_text"], "json"), ""]
+        else:
+            lines += ["- Respuesta JSON cruda: no registrada en esta corrida. Veredicto validado:", "",
+                      *fence(json.dumps(result["verdict"], ensure_ascii=False, indent=1), "json"), ""]
         g, c = result["verdict"]["grounding"], result["verdict"]["completeness"]
         lines += [
             (f"- Grounding: **{g['score']}**. Afirmaciones sin respaldo: "
@@ -336,18 +339,19 @@ def case_section(case_id: str, rows: dict[str, dict[str, Any]], data: dict[str, 
         for label, block in retrievals.items():
             lines += [f"{label_name(label)}:", "", *block, ""]
     for label, row in rows.items():
+        case = data["cases"].get(case_id, row)
         lines += [f"#### Candidato {label_name(label)}", "", *answer_lines(row), "",
-                  "Banco propio (`evaluation/run.py`):", "", *bank_lines(row), ""]
+                  "Banco propio (`evaluation/run.py`, banco actual):", "", *bank_lines(row, case, data["corpus"]), ""]
         lines += ["Juez:", ""]
         judged = False
-        for name in JUDGE_RUNS:
-            payload = data["judge_runs"].get(name)
+        for name, payload in data["judge_runs"].items():
             result = find_result(payload, case_id, label)
             if payload and result:
                 judged = True
-                lines += [*judge_lines(name, payload, result, data["csv_rows"].get(case_id)), ""]
+                rows_seen = payload.get("_csv_rows", data["csv_rows"])
+                lines += [*judge_lines(name, payload, result, rows_seen.get(case_id)), ""]
         if not judged:
-            lines += ["- Sin juez: el caso no está en `genai_eval.csv` (solo entran los casos con y sin respuesta)."
+            lines += ["- Sin juez: el caso no está en el CSV del juez (solo entran con respuesta, sin respuesta y parcial)."
                       if case_id not in data["csv_rows"] else "- Sin resultado del juez para este candidato.", ""]
     note = notes.get(case_id)
     lines += [f"#### Verificación manual de fuentes ({MANUAL_MODEL})", ""]
@@ -378,11 +382,13 @@ def render(data: dict[str, Any]) -> str:
         ("Generado por `uv run python -m evaluation.trace` a partir de los reportes guardados, sin llamar a "
         "Gemini ni a la base. Lo que no está guardado dice \"no registrado\" y no se reconstruye."),
         "",
-        "- Candidatos: " + "; ".join(f"{label_name(lb)}, corrida {data['evals'][lb]['run']}" for lb in labels),
+        "- Candidatos: " + "; ".join(f"{label_name(lb)}, `{data['evals'][lb].get('name', '?')}` "
+                                     f"(corrida {data['evals'][lb]['run']})" for lb in labels),
+        ("- Comprobaciones del banco recalculadas con el banco actual; si difieren de la corrida, se indica."),
         "- Juez: " + "; ".join(f"`{n}` ({p['run']})" if p else f"`{n}` (no existe)" for n, p in runs.items()),
-        f"- Verificación manual: `verificacion-fuentes.md`, solo {MANUAL_MODEL}.",
-        ("- En el resumen, A y B son los candidatos; en el juez manda `judge-all` y el piloto va entre "
-        "paréntesis. Un error del juez dice \"error\", nunca 0."),
+        f"- Verificación manual: `{data.get('manual_name', 'verificacion-fuentes.md')}`, solo {MANUAL_MODEL}.",
+        ("- En el resumen, A y B son los candidatos; en el juez manda la última corrida listada y las otras van "
+        "entre paréntesis. Un error del juez dice \"error\", nunca 0."),
         "",
         "## Resumen",
         "",
@@ -410,11 +416,24 @@ def render(data: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def main() -> None:
-    text = render(load_inputs())
-    Path(OUTPUT).write_text(text, encoding="utf-8", newline="\n")
-    print(f"{OUTPUT.name}: {text.count('<summary><b>')} casos")
+def main(reports: dict[str, Path], judges: list[Path], manual: Path, output: Path) -> None:
+    data = load_inputs(reports, judges, manual)
+    data["manual_name"] = manual.name
+    text = render(data)
+    text = text.replace("<!-- docs/evidencia/b3/trazas.md -->", f"<!-- docs/evidencia/b3/{output.name} -->", 1)
+    output.write_text(text, encoding="utf-8", newline="\n")
+    print(f"{output.name}: {text.count('<summary><b>')} casos")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    models = {label: model for label, (model, _column) in judge.CANDIDATES.items()}
+    parser.add_argument("--cand-a", type=Path, default=REPORTS / f"eval-{models['cand_a']}.json")
+    parser.add_argument("--cand-b", type=Path, default=REPORTS / f"eval-{models['cand_b']}.json")
+    parser.add_argument("--judge", type=Path, action="append",
+                        help="reporte del juez (repetible; el último es el principal)")
+    parser.add_argument("--manual", type=Path, default=MANUAL)
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    args = parser.parse_args()
+    judges = args.judge or [REPORTS / f"{name}.json" for name in JUDGE_RUNS]
+    main({"cand_a": args.cand_a, "cand_b": args.cand_b}, judges, args.manual, args.output)

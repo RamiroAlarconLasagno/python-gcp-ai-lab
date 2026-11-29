@@ -41,7 +41,8 @@ def data(rows: dict[str, list[dict[str, Any]]], results: list[dict[str, Any]]) -
                "response": "Una vez, en 5 días.", "baseline_model_response": "Una vez, en 5 días hábiles."}
     return {"evals": {label: {"run": "2026-11-24T00:00:00Z", "results": rows[label]} for label in rows},
             "judge_runs": {"judge-pilot": None, "judge-all": payload},
-            "csv_rows": {"rag-09": csv_row}, "manual": MANUAL}
+            "csv_rows": {"rag-09": csv_row}, "manual": MANUAL,
+            "cases": {}, "corpus": {("d", "s"), ("a", "b")}}
 
 
 VERDICT = {"grounding": {"score": 1, "unsupported_claims": [], "explanation": "Respaldada."},
@@ -54,8 +55,9 @@ def test_answerable_case_shows_groups_retrieval_judge_and_manual() -> None:
     md = trace.render(data(rows, [judge_result("rag-09", "cand_a", "ok", VERDICT),
                                   judge_result("rag-09", "cand_b", "ok", VERDICT)]))
     assert "| rag-09 | con respuesta | 0.812 | A: pasa · B: pasa | A: 1 · B: 1 | A: 0 · B: 0 | parcial |" in md
-    assert "  - habiles: **no aparece**" in md  # cand_a
-    assert "  - habiles: aparece (habiles)" in md  # cand_b
+    assert "- **falla**: grupo habiles (falta el grupo habiles)" in md  # cand_a
+    assert "- pasa: grupo habiles (aparece: habiles)" in md  # cand_b
+    assert "Veredicto con el banco actual: **falla** (en la corrida: pasa)" in md
     assert "  | 1 | d | s | no registrado | no registrada |" in md
     assert "Caso: rag-09\nEtiqueta: cand_a" in md  # prompt exacto del juez
     assert "Omisiones: hábiles" in md
@@ -69,7 +71,7 @@ def test_unanswerable_below_threshold_says_not_recorded() -> None:
     assert "| rag-19 | sin respuesta | < 0.62 (no registrada) | A: pasa | — | — | — |" in md
     assert "Superó el umbral: **no**" in md
     assert "Similitud máxima: no registrada" in md
-    assert "lo rechazó el umbral" in md
+    assert "Lo rechazó el umbral." in md
 
 
 def test_judge_error_is_shown_in_full_never_as_zero() -> None:
@@ -106,10 +108,3 @@ def test_candidates_give_similarity_below_threshold() -> None:
     md = trace.render(data({"cand_a": [row]}, []))
     assert "| rag-19 | sin respuesta | 0.591 (bajo el umbral) |" in md
     assert "  | 1 | d | s | 7 | 0.5912 | no |" in md
-
-
-def test_report_name_keeps_v1_and_suffixes_other_versions() -> None:
-    from evaluation.run import report_name
-
-    assert report_name("m", "ask_v1", "agent_v1") == "eval-m"
-    assert report_name("m", "ask_v2", "agent_v2") == "eval-m-v2"

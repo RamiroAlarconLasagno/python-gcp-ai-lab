@@ -1,6 +1,7 @@
 # app/rag.py
 """RAG sobre las políticas: fragmentar documentos, recuperar fragmentos y responder."""
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,7 @@ from app import db, llm
 
 POLICIES_DIR: Final = Path(__file__).resolve().parent.parent / "policies"
 PROMPTS_DIR: Final = Path(__file__).with_name("prompts")
+ASK_PROMPT: Final = "ask"
 INSUFFICIENT: Final = "No hay información suficiente."
 TOP_K: Final = 4
 # Similitud coseno mínima para usar un fragmento. Calibrada con preguntas que no
@@ -91,10 +93,18 @@ class AskResult:
     candidates: list[db.RetrievedChunk] = field(default_factory=list)
 
 
-def load_prompt(version: str) -> str:
-    """Lee un prompt versionado de app/prompts/ (sin el comentario de la primera línea)."""
-    text = (PROMPTS_DIR / f"{version}.md").read_text(encoding="utf-8")
+def load_prompt(name: str) -> str:
+    """Lee un prompt de app/prompts/ (sin el comentario de la primera línea)."""
+    text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
     return _COMMENT.sub("", text).strip()
+
+
+def prompt_sha256(name: str) -> str:
+    """sha256 del archivo del prompt, igual al de `sha256sum app/prompts/<name>.md`.
+
+    Identifica la versión usada (el historial lo lleva Git), en la API y en los reportes.
+    """
+    return hashlib.sha256((PROMPTS_DIR / f"{name}.md").read_bytes()).hexdigest()
 
 
 async def search(
@@ -129,7 +139,7 @@ def format_chunks(chunks: list[db.RetrievedChunk]) -> str:
 
 
 async def ask(
-    client: genai.Client, *, model: str, embedding_model: str, question: str, prompt_version: str
+    client: genai.Client, *, model: str, embedding_model: str, question: str
 ) -> AskResult:
     """Responde una pregunta con las políticas recuperadas.
 
@@ -147,7 +157,7 @@ async def ask(
     output, usage = await llm.generate_structured(
         client,
         model=model,
-        system=load_prompt(prompt_version),
+        system=load_prompt(ASK_PROMPT),
         prompt=prompt,
         schema=ModelAnswer,
     )

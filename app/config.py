@@ -24,9 +24,6 @@ class Settings(BaseSettings):
     google_cloud_location: str = "global"
     generation_model: str = "gemini-3.1-flash-lite"
     embedding_model: str = "gemini-embedding-2"
-    # Versión activa de cada prompt (archivos de app/prompts/); se cambia sin tocar código.
-    ask_prompt_version: str = "ask_v2"
-    agent_prompt_version: str = "agent_v2"
 
     database_url: str = ""
     db_user: str = ""

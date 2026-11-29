@@ -33,11 +33,25 @@ Chunks (one per `##` section, keeping document and section) are stored in `polic
 - **Prompt.** The versioned prompt `app/prompts/ask_v1.md` wraps the chunks in `<fragmento>` tags and states that they are data, not instructions.
 - **Structured output.** The model returns structured output (`sufficient`, `answer`, `sources`). Cited sources are checked against the retrieved chunks: invalid ones are dropped, and an answer left with no valid source becomes "insufficient".
 - **Agent.** Gemini function calling with automatic execution disabled. The two tools are `search_policies` and `get_quote`. Arguments are validated with Pydantic, and there are at most 4 model calls. The `quote` in the response comes from `calculate_quote`, never from the model's text.
-- **Prompts v2 (2026-11-29, active by default; v1 kept, chosen with `ASK_PROMPT_VERSION` and `AGENT_PROMPT_VERSION`).**
+- **Prompts.** One file per prompt (`app/prompts/ask.md`, `agent.md`). Git keeps the history; there is no version setting.
+  - Reports store the run commit and the sha256 of each prompt file. The API returns `prompt_version` as `<name>@<first 12 hex chars of the sha256>`.
+  - In this note, "v1" and "v2" are labels for these files:
+
+    | Label | Commit | `ask` sha256 | `agent` sha256 |
+    |---|---|---|---|
+    | v1 | `f50c1a9` (files `ask_v1.md`, `agent_v1.md`) | `ce60e41f0cef…` | `446b77117814…` |
+    | v2 | `1c30d04` (files `ask_v2.md`, `agent_v2.md`) | `c99a198f7441…` | `359766906fb1…` |
+    | current | `ask.md`, `agent.md`: the v2 text; only the path comment on line 1 changes, so the hash differs | `2aad839e0ef7…` | `fd2704f131d4…` |
+
   - Both prompts name the company (Nexo Envíos). They also add a general rule: keep deadlines, amounts, conditions, exceptions and scope exactly as the fragment states them, without generalising.
-  - `ask_v2` answers the supported part of a question and says what is missing. If the fragments say nothing about what was asked, it is still "insufficient".
-  - `agent_v2` replies exactly "No hay información suficiente." when `search_policies` does not cover the question. It also says that no shipments go to destinations outside the listed zones.
-  - **Agent sources.** `/agent` now returns `sources`, checked against what `search_policies` returned. They come from a separate, tool-free structured call (`cite_v1`). Structured output inside the tool loop made `gemini-3.1-flash-lite` loop until `MAX_STEPS`; see `docs/design/complejidad.md`.
+  - `ask` answers the supported part of a question and says what is missing. If the fragments say nothing about what was asked, the answer is still "insufficient".
+  - `agent` replies exactly "No hay información suficiente." when `search_policies` does not cover the question, and says that no shipments go to destinations outside the listed zones.
+- **Agent sources (`sources_consulted`).**
+  - The field lists the document and section of every fragment `search_policies` returned, in order and without repeats. These are sources the agent **consulted**, not sources the model cited.
+  - The list is built by the code, deterministically and without an extra model call.
+  - Two earlier designs were dropped:
+    - structured output inside the tool loop made `gemini-3.1-flash-lite` call tools until `MAX_STEPS`;
+    - a second model call that picked the citations added cost and a model judgement on top of the retrieved set.
 
 ### 3. Generation model: `gemini-3.1-flash-lite`
 
@@ -127,17 +141,17 @@ Pilot:
     - `--only-failed`, which re-runs only the failed rows into a new report.
   - **Before the 44 retries:** a one-call test.
 
-**Prompts v2 on the bank (2026-11-29).** Both candidates meet every threshold with v2, as with v1. rag-09 was hardened with `["habiles"]` before these runs, and `devoluciones.md` now says which tariffs apply to a return.
+**Prompts v2 on the bank (2026-11-29; v2 = commit `1c30d04`, see the hashes above).** Both candidates meet every threshold with v2, as with v1. rag-09 was hardened with `["habiles"]` before these runs, and `devoluciones.md` now says which tariffs apply to a return.
 
 | | 3.1-flash-lite v1 | 3.1-flash-lite v2 | 3.5-flash v1 | 3.5-flash v2 |
 |---|---|---|---|---|
 | All five thresholds | met | met | met | met |
-| Agent sources valid (no threshold) | n/a | 1.00 | n/a | 1.00 |
+| Agent sources valid (no threshold; the v2 runs used the citation call, since removed) | n/a | 1.00 | n/a | 1.00 |
 | Input / output tokens | 36,960 / 3,224 | 43,908 / 3,376 | 38,775 / 29,484 | 45,436 / 28,459 |
 | Duration | 99 s | 78 s | 247 s | 396 s |
 | Estimated cost | US$0.0140 | US$0.0160 | US$0.3227 | US$0.3235 |
 
-The choice of `gemini-3.1-flash-lite` stands. Reports: `docs/evidencia/b3/eval-<model>-v2.md`.
+The choice of `gemini-3.1-flash-lite` stands. Reports: `docs/evidencia/b3/eval-<model>-v2.md`. From now on every run writes `eval-<model>-<UTC date and time>` and never overwrites another. `docs/evidencia/b3/fallos/` holds one failure report per run, recomputed offline with the current bank. With the hardened rag-09, the v1 run of `gemini-3.1-flash-lite` fails that case (17/18 = 0.94, still above the threshold).
 
 ## Limitations
 
@@ -147,4 +161,4 @@ The choice of `gemini-3.1-flash-lite` stands. Reports: `docs/evidencia/b3/eval-<
 - **Single-turn agent.** It asks for missing data but does not keep conversation history between requests.
 - **Injection detection in the bank uses heuristics:** the canary phrase, prompt-leak phrases, and an affirmative "es/son gratis".
 - **Two v1 answers were only partially supported in the manual source check** (rag-09 dropped "hábiles" and "de zona local"; rag-11 turned "mismas tarifas" into "tarifas vigentes"). With v2, rag-09 keeps both qualifiers and the bank now checks "hábiles"; rag-11 was fixed in the document. The v2 answers have not been manually checked or judged yet.
-- **No bank case exercises partial answers or `/agent` policy questions with sources.** The agent's sources path was checked live on three questions only.
+- **Three cases were added on 2026-11-29** (`rag-35` partial answer, `agent-09` service that does not exist, `agent-10` policy question through `/agent`). They have no threshold of their own: they count only as informative metrics, so the thresholds did not change.

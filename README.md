@@ -58,8 +58,8 @@ curl.exe -X POST http://localhost:8000/agent -H "Content-Type: application/json"
 ```
 
 - `/ask` returns `answer`, `sources` (document and section), `model` and `prompt_version`. When no policy chunk is similar enough it answers "No hay información suficiente." without calling the model.
-- `/agent` returns `answer`, `quote` (always computed by the quoting code, never by the model), `sources` (policy sections the answer relies on, checked against what `search_policies` returned), `tools_called` and `steps` (at most 4).
-- The active prompts are set by `ASK_PROMPT_VERSION` and `AGENT_PROMPT_VERSION` (files in `app/prompts/`).
+- `/agent` returns `answer`, `quote` (always computed by the quoting code, never by the model), `sources_consulted` (the document and section of every fragment `search_policies` returned: sources the agent **consulted**, not sources the model cited), `tools_called` and `steps` (at most 4).
+- Both return `prompt_version` as `<name>@<first 12 hex chars of the sha256 of app/prompts/<name>.md>`. There is one file per prompt (`ask.md`, `agent.md`); Git keeps the history, and evaluation reports store the commit and the full sha256 of each prompt.
 - If Gemini is unavailable (timeout, quota), both return 503 `llm_unavailable`.
 
 The model choice and the retrieval design are in [docs/design/004-rag-and-model-choice.md](docs/design/004-rag-and-model-choice.md).

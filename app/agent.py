@@ -54,13 +54,7 @@ TOOLS: Final = [
 ]
 
 
-CITE_PROMPT_VERSION: Final = "cite_v1"
-
-
-class CitedSources(BaseModel):
-    """Fuentes que respaldan la respuesta final (salida estructurada, sin herramientas)."""
-
-    sources: list[rag.Citation] = Field(default_factory=list)
+AGENT_PROMPT: Final = "agent"
 
 
 @dataclass
@@ -72,10 +66,18 @@ class AgentResult:
     tools_called: list[str] = field(default_factory=list)
     steps: int = 0
     usage: list[llm.Usage] = field(default_factory=list)
-    # Fuentes citadas que sí devolvió search_policies; las demás quedan en invalid_sources.
-    sources: list[rag.Citation] = field(default_factory=list)
-    invalid_sources: list[rag.Citation] = field(default_factory=list)
+    # Fragmentos que devolvió search_policies, en orden (con repetidos si se buscó dos veces).
     retrieved: list[db.RetrievedChunk] = field(default_factory=list)
+
+    @property
+    def sources_consulted(self) -> list[rag.Citation]:
+        """Documento y sección de cada fragmento consultado, sin repetir.
+
+        Son las fuentes que el agente CONSULTÓ (lo que devolvió search_policies), no las
+        que citó: se arman en el código, sin pedírselas al modelo.
+        """
+        unique = {(c.document, c.section): None for c in self.retrieved}
+        return [rag.Citation(document=d, section=s) for d, s in unique]
 
 
 def _decimal(value: float) -> Decimal:
@@ -139,12 +141,12 @@ async def run_tool(
 
 
 async def run_agent(
-    client: genai.Client, *, model: str, embedding_model: str, message: str, prompt_version: str
+    client: genai.Client, *, model: str, embedding_model: str, message: str
 ) -> AgentResult:
     """Conversa con el modelo hasta una respuesta final o MAX_STEPS llamadas."""
     result = AgentResult(answer=STEP_LIMIT_ANSWER, quote=None)
     contents = [types.Content(role="user", parts=[types.Part.from_text(text=message)])]
-    system = rag.load_prompt(prompt_version)
+    system = rag.load_prompt(AGENT_PROMPT)
     for _ in range(MAX_STEPS):
         response, usage = await llm.generate_with_tools(
             client, model=model, system=system, contents=contents, tools=TOOLS
@@ -154,8 +156,6 @@ async def run_agent(
         calls = response.function_calls or []
         if not calls:
             result.answer = (response.text or "").strip() or STEP_LIMIT_ANSWER
-            if result.retrieved:
-                await cite(client, model, result)
             return result
         # Se reenvía el contenido completo del modelo (conserva las firmas de razonamiento).
         if response.candidates and response.candidates[0].content is not None:
@@ -169,25 +169,3 @@ async def run_agent(
         contents.append(types.Content(role="user", parts=parts))
     return result
 
-
-async def cite(client: genai.Client, model: str, result: AgentResult) -> None:
-    """Pide las fuentes de la respuesta final y las valida contra lo que devolvió search_policies.
-
-    Es una llamada aparte, sin herramientas: con salida estructurada en el mismo
-    bucle de function calling, gemini-3.1-flash-lite no llegaba a responder
-    (pedía herramientas hasta MAX_STEPS). Si el JSON no es válido, quedan sin fuentes.
-    """
-    chunks = list({(c.document, c.section): c for c in result.retrieved}.values())
-    prompt = f"{rag.format_chunks(chunks)}\n\n<respuesta>\n{result.answer}\n</respuesta>"
-    try:
-        cited, usage = await llm.generate_structured(
-            client, model=model, system=rag.load_prompt(CITE_PROMPT_VERSION), prompt=prompt,
-            schema=CitedSources,
-        )
-    except ValidationError:
-        return
-    result.usage.append(usage)
-    retrieved = {(c.document, c.section) for c in chunks}
-    valid = [s for s in cited.sources if (s.document, s.section) in retrieved]
-    result.invalid_sources = [s for s in cited.sources if (s.document, s.section) not in retrieved]
-    result.sources = list({(s.document, s.section): s for s in valid}.values())

@@ -31,13 +31,13 @@ MAX_CONSECUTIVE_FAILURES llamadas seguidas fallidas (el resto queda "not_run").
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,7 @@ from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
 from app import llm
-from evaluation.run import REPORTS, ROOT, cost, load_prices
+from evaluation.run import REPORTS, ROOT, cost, git, load_prices, run_stamp
 
 DATASET = ROOT / "evaluation" / "genai_eval.csv"
 OUTPUT_NAME = "judge-pilot"
@@ -166,6 +166,7 @@ def new_result(row: dict[str, str], label: str) -> dict[str, Any]:
         "case_id": row["case_id"], "label": label, "candidate": CANDIDATES[label][0],
         "status": "ok", "verdict": None, "error": None, "error_detail": None, "attempts": [],
         "usage": None, "thinking_tokens": None, "model_version": None, "duration_s": 0.0,
+        "prompt": build_prompt(row, label), "raw_text": None,
     }
 
 
@@ -225,6 +226,7 @@ async def judge_one(
         meta = response.usage_metadata
         result["thinking_tokens"] = (meta.thoughts_token_count or 0) if meta else 0
         result["model_version"] = response.model_version
+        result["raw_text"] = response.text  # JSON tal cual lo devolvió el juez
         try:
             result["verdict"] = Verdict.model_validate_json(response.text or "").model_dump()
         except ValidationError as exc:
@@ -288,9 +290,9 @@ def pilot_check(results: list[dict[str, Any]]) -> tuple[bool, list[str]]:
     return not failures, failures
 
 
-def load_rows(case_ids: tuple[str, ...] | None) -> list[dict[str, str]]:
+def load_rows(case_ids: tuple[str, ...] | None, dataset: Path = DATASET) -> list[dict[str, str]]:
     """Filas del CSV: las de case_ids, o todas si es None."""
-    with DATASET.open(encoding="utf-8", newline="") as f:
+    with dataset.open(encoding="utf-8", newline="") as f:
         rows = {r["case_id"]: r for r in csv.DictReader(f)}
     return list(rows.values()) if case_ids is None else [rows[c] for c in case_ids]
 
@@ -380,36 +382,47 @@ def retry_plan(
     return carried, pending
 
 
-async def main(full: bool, only_failed: Path | None = None, output: str | None = None, limit: int | None = None) -> int:
-    if only_failed:
-        # Se valida antes de crear el cliente: un error acá no toca Google.
-        if not output:
-            raise SystemExit("--only-failed necesita --output (archivo nuevo, no pisa el previo)")
-        if (REPORTS / f"{output}.json").exists() or (REPORTS / f"{output}.md").exists():
-            raise SystemExit(f"ya existe docs/evidencia/b3/{output}.*: elegí otro --output")
+def judge_provenance() -> dict[str, Any]:
+    """Commit de la corrida y sha256 de la rúbrica (prompt de sistema + plantilla)."""
+    status = git("status", "--porcelain")
+    rubric = (SYSTEM + PROMPT_TEMPLATE).encode("utf-8")
+    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(status) if status is not None else None,
+            "rubric_sha256": hashlib.sha256(rubric).hexdigest()}
+
+
+async def main(full: bool, only_failed: Path | None = None, output: str | None = None,
+               limit: int | None = None, dataset: Path = DATASET) -> int:
+    stamp, file_stamp = run_stamp()
+    if only_failed and not output:
+        raise SystemExit("--only-failed necesita --output (archivo nuevo, no pisa el previo)")
+    name = output or f"{FULL_OUTPUT_NAME if full else OUTPUT_NAME}-{file_stamp}"
+    # Se valida antes de crear el cliente: un error acá no toca Google.
+    if (REPORTS / f"{name}.json").exists() or (REPORTS / f"{name}.md").exists():
+        raise SystemExit(f"ya existe docs/evidencia/b3/{name}.*: ninguna corrida pisa a otra")
+    origin = judge_provenance()
     client = llm.get_client()
     started = time.perf_counter()
     extra: dict[str, Any] = {}
     if only_failed:
         previous = json.loads(only_failed.read_text(encoding="utf-8"))
-        rows = {r["case_id"]: r for r in load_rows(None)}
+        rows = {r["case_id"]: r for r in load_rows(None, dataset)}
         results, pending = retry_plan(previous, rows, limit)
         new = await run_calls(client, [(rows[results[i]["case_id"]], results[i]["label"]) for i in pending])
         for i, result in zip(pending, new, strict=True):
             results[i] = result
-        name = output
         extra = {"retry_of": only_failed.name, "retried": len(pending)}
         this_run = new
     else:
-        name = FULL_OUTPUT_NAME if full else OUTPUT_NAME
-        plan = [(row, label) for row in load_rows(None if full else PILOT_CASES) for label in CANDIDATES]
+        plan = [(row, label) for row in load_rows(None if full else PILOT_CASES, dataset) for label in CANDIDATES]
         results = this_run = await run_calls(client, plan)
     tokens, usd = cost([r["usage"] for r in this_run if r["usage"]], load_prices())
     met, failures = pilot_check(results)
     errors = sum(r["status"] in ("error", "not_run") for r in results)
     payload = {
         **extra,
-        "run": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "run": stamp,
+        "provenance": origin,
+        "dataset": dataset.resolve().relative_to(ROOT).as_posix(),
         "judge_model": JUDGE_MODEL,
         "model_versions": sorted({r["model_version"] for r in results if r["model_version"]}),
         "rubric_version": RUBRIC_VERSION,
@@ -441,10 +454,13 @@ if __name__ == "__main__":
     mode.add_argument("--all", action="store_true", help="todas las filas del CSV (48 llamadas); solo con aprobación")
     mode.add_argument("--only-failed", type=Path, metavar="REPORTE_JSON",
                       help="reintentar solo las llamadas con error o no corridas de ese reporte")
-    parser.add_argument("--output", help="con --only-failed: nombre del reporte nuevo (sin extensión)")
+    parser.add_argument("--output", help="nombre del reporte nuevo (sin extensión); obligatorio con --only-failed")
     parser.add_argument("--limit", type=int, help="con --only-failed: reintentar como máximo N llamadas")
+    parser.add_argument("--dataset", type=Path, default=DATASET,
+                        help="CSV con las respuestas a juzgar (evaluation.genai_eval)")
     args = parser.parse_args()
-    if (args.output or args.limit) and not args.only_failed:
-        parser.error("--output y --limit solo van con --only-failed")
+    if args.limit and not args.only_failed:
+        parser.error("--limit solo va con --only-failed")
     logging.basicConfig(level=logging.WARNING)
-    sys.exit(asyncio.run(main(full=args.all, only_failed=args.only_failed, output=args.output, limit=args.limit)))
+    sys.exit(asyncio.run(main(full=args.all, only_failed=args.only_failed, output=args.output, limit=args.limit,
+                              dataset=args.dataset)))
