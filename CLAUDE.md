@@ -19,6 +19,13 @@ Portfolio lab for a Senior Backend Python role (Google Cloud, Gemini). One produ
   never create copies.
 - Commit messages: Spanish subject line with the stage id (max ~72 chars), a blank line, then a body with bullets explaining what changed and why, plus what was verified.
 
+## Privacy
+- Before every commit, verify that the effective Git email (`git config user.email`) is the GitHub noreply address (ends in `@users.noreply.github.com`). If not, stop and tell Ramiro. A local pre-commit hook (`scripts/check_git_email.py`) enforces the same check.
+- Before every push, verify that author and committer of all new commits are the noreply address: `git log --format='%h %ae %ce' origin/<branch>..HEAD`.
+- Do not publish unnecessary personal information (emails, local paths, Windows username, project numbers, billing IDs) in files, commits, evidence or screenshots.
+- Never modify or rewrite published history without Ramiro's explicit authorization.
+- If a privacy issue is detected, report it to Ramiro before committing or publishing anything.
+
 ## Simplicity rule (plan section 2.1)
 - Start with the simplest version that meets the requirement: function, then module, then class, then interface or pattern.
 - No `Protocol`/`ABC` until two real implementations exist. No Repository, Unit of Work or DI containers.
