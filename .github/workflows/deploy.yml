@@ -1,0 +1,98 @@
+# .github/workflows/deploy.yml
+# CD a Cloud Run con Workload Identity Federation (sin claves JSON).
+# Corre solo a mano (workflow_dispatch, eligiendo la rama main) o en cada push a main
+# si la variable del repositorio DEPLOY_ENABLED es "true". Así no falla cuando la
+# infraestructura del lab ya no existe: basta con dejar DEPLOY_ENABLED vacía.
+#
+# Variables del repositorio (Settings > Secrets and variables > Actions > Variables),
+# no son secretos: GCP_WIF_PROVIDER y GCP_DEPLOY_SA (outputs de Terraform), DEPLOY_ENABLED.
+# Acciones fijadas por SHA de commit; verificadas en la API de GitHub el 2026-12-01.
+
+name: deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write # token OIDC de GitHub para WIF
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # nunca cortar un despliegue a la mitad
+
+env:
+  PROJECT_ID: python-gcp-ai-lab
+  REGION: us-central1
+  IMAGE: us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:${{ github.sha }}
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Token OIDC -> credenciales de corta duración de quotes-deployer.
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Docker usa las credenciales de gcloud para Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}
+
+      # Primero los Jobs y la migración, después el servicio: la revisión nueva arranca
+      # con el esquema ya migrado. La ingesta no se ejecuta aquí (gasta embeddings si
+      # cambiaron las políticas); se corre a mano.
+      - name: Actualizar la imagen de los Jobs
+        run: |
+          for job in quotes-migrate quotes-ingest; do
+            gcloud run jobs update "$job" --image "$IMAGE" --region "$REGION" --quiet
+          done
+
+      - name: Migrar la base
+        run: gcloud run jobs execute quotes-migrate --region "$REGION" --wait
+
+      - name: Desplegar quotes-api
+        run: gcloud run services update quotes-api --image "$IMAGE" --region "$REGION" --quiet
+
+      - id: url
+        name: URL del servicio
+        run: echo "url=$(gcloud run services describe quotes-api --region "$REGION" --format 'value(status.url)')" >> "$GITHUB_OUTPUT"
+
+      # Token de identidad con audiencia = URL del servicio privado (vence en 10 min).
+      - id: id_token
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.url.outputs.url }}
+
+      - name: Prueba posterior (health y una cotización)
+        env:
+          URL: ${{ steps.url.outputs.url }}
+          TOKEN: ${{ steps.id_token.outputs.id_token }}
+        run: |
+          curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" "$URL/health"
+          echo
+          total=$(curl --fail-with-body -sS -X POST "$URL/quotes" \
+            -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            -d '{"zone":"amba","weight_kg":2.5,"length_cm":20,"width_cm":15,"height_cm":10,"mode":"standard"}' \
+            | jq -r .total)
+          echo "total=$total"
+          test "$total" = "12800.00"
+          echo "Desplegado: $IMAGE" >> "$GITHUB_STEP_SUMMARY"

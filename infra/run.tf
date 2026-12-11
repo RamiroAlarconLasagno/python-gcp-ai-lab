@@ -81,6 +81,12 @@ resource "google_cloud_run_v2_service" "api" {
     }
   }
 
+  # The image is deployed by CD (.github/workflows/deploy.yml); Terraform sets it only
+  # when it creates the service. Only the image is ignored.
+  lifecycle {
+    ignore_changes = [template[0].containers[0].image]
+  }
+
   depends_on = [
     google_project_iam_member.runtime_sql_client,
     google_project_iam_member.runtime_ai_user,
@@ -140,6 +146,11 @@ resource "google_cloud_run_v2_job" "jobs" {
         }
       }
     }
+  }
+
+  # Same as the service: CD updates the image of the jobs.
+  lifecycle {
+    ignore_changes = [template[0].template[0].containers[0].image]
   }
 
   depends_on = [

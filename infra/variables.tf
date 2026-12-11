@@ -34,3 +34,21 @@ variable "embedding_model" {
   type        = string
   default     = "gemini-embedding-2"
 }
+
+variable "github_repository_id" {
+  description = "Numeric ID of the GitHub repository allowed to deploy (WIF condition). Public: (Invoke-RestMethod https://api.github.com/repos/OWNER/REPO).id"
+  type        = string
+  default     = "1449948424"
+}
+
+variable "wif_pool_suffix" {
+  description = "Suffix for the workload identity pool ID. Empty: a random one (a deleted pool ID cannot be reused for 30 days)."
+  type        = string
+  default     = ""
+}
+
+variable "alert_email" {
+  description = "Email for the alert notification channel. Pass it with -var or TF_VAR_alert_email; never commit it."
+  type        = string
+  sensitive   = true
+}

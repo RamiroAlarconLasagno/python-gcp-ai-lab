@@ -23,7 +23,10 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 3.4 | RAG assistant `POST /ask` with sources and a similarity threshold | verified in GCP | [docs/etapas/3.4.md](docs/etapas/3.4.md) |
 | 3.5 | Evaluation bank (45 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
 | 3.6 | Agent `POST /agent` with `search_policies` and `get_quote` | verified in GCP | [docs/etapas/3.6.md](docs/etapas/3.6.md) |
-| 4.x+ | Operations, CI/CD | pending | |
+| 4.1 | JSON logs for Cloud Logging (`request_id`, latency, Gemini tokens), 5xx log-based metric and email alert | local | [docs/etapas/4.1.md](docs/etapas/4.1.md) |
+| 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build | local | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
+| 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | local | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
+| 4.4+ | Rollback, full Terraform | pending | |
 
 Design notes: [docs/design/](docs/design/).
 
@@ -97,6 +100,8 @@ terraform -chdir=infra apply -var "image=us-central1-docker.pkg.dev/python-gcp-a
 gcloud run jobs execute quotes-migrate --region us-central1 --wait
 gcloud run jobs execute quotes-ingest --region us-central1 --wait   # policies/ ships in the image
 ```
+
+After the first deploy, `.github/workflows/deploy.yml` builds, pushes and deploys from `main` with Workload Identity Federation (see [ND-005](docs/design/005-ci-cd-and-wif.md)); it only runs by hand or when the repository variable `DEPLOY_ENABLED` is `true`. The Terraform apply now also needs `-var "github_repository_id=<numeric id>"` and `-var "alert_email=<address>"` (never commit them).
 
 The service is private: call it with an identity token.
 

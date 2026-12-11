@@ -29,3 +29,13 @@ output "eval_bucket" {
   description = "Bucket for Gen AI Evaluation console results."
   value       = google_storage_bucket.eval_results.name
 }
+
+output "workload_identity_provider" {
+  description = "Full provider name for google-github-actions/auth (GitHub variable GCP_WIF_PROVIDER)."
+  value       = google_iam_workload_identity_pool_provider.github.name
+}
+
+output "deployer_service_account" {
+  description = "Deploy service account email (GitHub variable GCP_DEPLOY_SA)."
+  value       = google_service_account.deployer.email
+}

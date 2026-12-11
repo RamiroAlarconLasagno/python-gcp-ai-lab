@@ -14,6 +14,7 @@ import logging
 
 from app import db, llm, rag
 from app.config import get_settings
+from app.logs import setup_logging
 
 logger = logging.getLogger("ingest")
 
@@ -55,5 +56,5 @@ async def ingest() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    setup_logging()
     asyncio.run(ingest())
