@@ -48,7 +48,7 @@ variable "wif_pool_suffix" {
 }
 
 variable "alert_email" {
-  description = "Email for the alert notification channel. Pass it with -var or TF_VAR_alert_email; never commit it."
+  description = "Email for the alert notification channel. Set it with $env:TF_VAR_alert_email = Read-Host \"Correo para alertas\"; never commit it."
   type        = string
   sensitive   = true
 }
