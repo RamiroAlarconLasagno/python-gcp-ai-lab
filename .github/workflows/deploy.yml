@@ -4,8 +4,11 @@
 # si la variable del repositorio DEPLOY_ENABLED es "true". Así no falla cuando la
 # infraestructura del lab ya no existe: basta con dejar DEPLOY_ENABLED vacía.
 #
-# Variables del repositorio (Settings > Secrets and variables > Actions > Variables),
-# no son secretos: GCP_WIF_PROVIDER y GCP_DEPLOY_SA (outputs de Terraform), DEPLOY_ENABLED.
+# Configuración en Settings > Secrets and variables > Actions:
+# - Secrets: GCP_WIF_PROVIDER y GCP_DEPLOY_SA (outputs workload_identity_provider y
+#   deployer_service_account de Terraform). No dan acceso por sí solos, pero como
+#   secrets GitHub los oculta en los logs, que son públicos en este repo.
+# - Variable: DEPLOY_ENABLED ("true" para desplegar en cada push a main).
 # Acciones fijadas por SHA de commit; verificadas en la API de GitHub el 2026-12-01.
 
 name: deploy
@@ -39,8 +42,8 @@ jobs:
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
@@ -77,8 +80,8 @@ jobs:
       - id: id_token
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
           token_format: id_token
           id_token_audience: ${{ steps.url.outputs.url }}
 
