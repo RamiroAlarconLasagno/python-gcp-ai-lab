@@ -87,6 +87,8 @@ terraform -chdir=infra/bootstrap init
 terraform -chdir=infra/bootstrap apply
 
 # 2. APIs, Artifact Registry and the runtime service account (the registry must exist before the push)
+#    Every infra/ plan or apply needs the alert email: Read-Host asks for it, so it never lands in a file or the shell history.
+$env:TF_VAR_alert_email = Read-Host "Correo para alertas"
 terraform -chdir=infra init
 terraform -chdir=infra apply -var "image=unused" -target=google_project_service.enabled -target=google_artifact_registry_repository.docker -target=google_service_account.runtime
 
@@ -95,13 +97,15 @@ gcloud auth configure-docker us-central1-docker.pkg.dev
 docker build -t us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag> .
 docker push us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>
 
-# 4. Everything else (Cloud SQL, secret, Cloud Run service, migration and ingestion jobs)
+# 4. Everything else (Cloud SQL, secret, Cloud Run service, jobs, WIF, log-based metric and alert)
 terraform -chdir=infra apply -var "image=us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>"
 gcloud run jobs execute quotes-migrate --region us-central1 --wait
 gcloud run jobs execute quotes-ingest --region us-central1 --wait   # policies/ ships in the image
 ```
 
-After the first deploy, `.github/workflows/deploy.yml` builds, pushes and deploys from `main` with Workload Identity Federation (see [ND-005](docs/design/005-ci-cd-and-wif.md)); it only runs by hand or when the repository variable `DEPLOY_ENABLED` is `true`. The Terraform apply now also needs `-var "github_repository_id=<numeric id>"` and `-var "alert_email=<address>"` (never commit them).
+After the first deploy, `.github/workflows/deploy.yml` builds, pushes and deploys from `main` with Workload Identity Federation (see [ND-005](docs/design/005-ci-cd-and-wif.md)); it only runs by hand or when the repository variable `DEPLOY_ENABLED` is `true`. The alert email comes from `TF_VAR_alert_email` (step 2); never commit it.
+
+**If the alert policy fails with `Error 404: Cannot find metric(s) that match type = logging.googleapis.com/user/quotes-api-5xx` on the first apply:** a new log-based metric takes up to 10 minutes to become visible to Cloud Monitoring. Wait 10 minutes, then run a new `plan` (it should show `1 to add`) and `apply`. A `time_sleep` resource could wait automatically, but it was left out for simplicity (see [ND-005](docs/design/005-ci-cd-and-wif.md)).
 
 The service is private: call it with an identity token.
 
@@ -114,7 +118,7 @@ curl.exe -H "Authorization: Bearer $(gcloud auth print-identity-token)" <service
 ### Retire
 
 ```
-terraform -chdir=infra destroy -var "image=unused"
+terraform -chdir=infra destroy -var "image=unused" -var "alert_email=unused@example.com"   # destroy does not use the email
 terraform -chdir=infra/bootstrap destroy
 bash scripts/inventario.sh   # nothing from the lab should remain
 ```

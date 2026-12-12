@@ -61,7 +61,10 @@ GitHub's OIDC token is exchanged for short-lived credentials of a deploy service
   5. Smoke test with an ID token whose audience is the service URL: `/health`, then `POST /quotes` with a known request that must total `12800.00`.
 - **Ingestion is not run automatically:** it spends embedding tokens when policies change. It is run by hand.
 - **Terraform and CD share the service and jobs.** `lifecycle { ignore_changes = [<image>] }` on the service and the jobs, and nothing else. Terraform sets the image only when it creates them; after that, CD owns the image. Everything else (env vars, scaling, IAM) stays in Terraform.
-- **Repository variables:** `GCP_WIF_PROVIDER` and `GCP_DEPLOY_SA` come from Terraform outputs. They are identifiers, not secrets.
+- **Repository secrets:** `GCP_WIF_PROVIDER` (output `workload_identity_provider`, format `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/github-actions`) and `GCP_DEPLOY_SA` (output `deployer_service_account`).
+  - Neither one grants access on its own: only a token from this repository on `main` can use them.
+  - They are stored as secrets anyway, so GitHub masks them in the logs, which are public in this repository.
+  - `DEPLOY_ENABLED` stays a repository variable, because `if:` conditions cannot read secrets and the value is not sensitive.
 
 ### 4. Observability (`app/logs.py`, `infra/monitoring.tf`)
 
@@ -74,7 +77,20 @@ GitHub's OIDC token is exchanged for short-lived credentials of a deploy service
 - **Gemini calls** already logged model, duration and tokens; with the formatter, those fields now reach Cloud Logging together with `request_id`.
 - **Uvicorn logs:** they go through the same formatter. Uvicorn's access log is silenced, because the middleware line replaces it.
 - **Metric `quotes-api-5xx`:** a counter over Cloud Run's own request log (`run.googleapis.com/requests`, `httpRequest.status>=500`), not over app logs. It counts failures the app never sees, such as crashes and timeouts. A Gemini failure becomes a 503 `llm_unavailable`, so it is counted too.
-- **Alert:** more than 0 errors in 5 minutes, sent to an email channel. The address is the `alert_email` variable, marked `sensitive`, and passed with `-var` or `TF_VAR_alert_email`. It is never written to a committed file.
+- **Alert:** more than 0 errors in 5 minutes, sent to an email channel. The address is the `alert_email` variable, marked `sensitive`. It is set with `$env:TF_VAR_alert_email = Read-Host "Correo para alertas"`, so it never appears in a command, a committed file or the shell history.
+
+## Applied result
+
+Ramiro ran `terraform validate`, `plan` and `apply` from his terminal, with Avast on.
+- **Validation and plan:** `validate` passed. The first plan showed `Plan: 17 to add, 0 to change, 0 to destroy.`, as expected.
+- **First apply:** 16 of the 17 resources were created. The alert policy failed with `Error 404: Cannot find metric(s) that match type = logging.googleapis.com/user/quotes-api-5xx` ("could take up to 10 minutes").
+- **Cause: eventual consistency.** The log-based metric was created in the same apply, a few seconds earlier. Cloud Monitoring only accepts an alert on it once the metric descriptor has propagated, and the error says that can take up to 10 minutes. Terraform's dependency order (the alert references the metric) guarantees creation order, not visibility.
+- **Recovery:**
+  1. The saved plan was deleted, since it was stale after a partial apply.
+  2. After waiting, a new plan showed `1 to add` and was applied.
+  3. A final plan showed `No changes`.
+  4. The plan file and `TF_VAR_alert_email` were cleaned up.
+- **Not automated:** a `time_sleep` resource between the metric and the alert would avoid the retry on a fresh environment. It was rejected for simplicity: it adds a provider, it slows down every apply that recreates the metric, and the failure is rare (first creation only), harmless (nothing half-built remains) and documented in the README.
 
 ## Consequences and limitations
 

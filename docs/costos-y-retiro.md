@@ -51,9 +51,9 @@ Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
 2. **Destruir la infraestructura** (Cloud Run, Cloud SQL, secreto, cuenta de servicio, IAM, Artifact Registry y el bucket de resultados de Gen AI Evaluation, que se borra con su contenido por `force_destroy`). Necesita una imagen cualquiera en la variable, porque es obligatoria:
    Antes, en GitHub, dejar vacía la variable `DEPLOY_ENABLED` (Settings → Secrets and variables → Actions → Variables): así un push a `main` no intenta desplegar en una infraestructura que ya no existe.
    ```
-   terraform -chdir=infra destroy -var "image=unused" -var "github_repository_id=0" -var "alert_email=unused@example.com"
+   terraform -chdir=infra destroy -var "image=unused" -var "alert_email=unused@example.com"
    ```
-   Las variables `github_repository_id` y `alert_email` son obligatorias, pero `destroy` no usa sus valores. Con Terraform se borran también el pool y el proveedor de WIF, la service account de despliegue, la métrica, la alerta y el canal de correo. Un pool borrado se puede recuperar durante 30 días, y mientras tanto su ID no se puede reutilizar; por eso el ID del pool lleva un sufijo (`wif_pool_suffix`).
+   La variable `alert_email` es obligatoria, pero `destroy` no usa su valor: por eso va una dirección de ejemplo y no la real. Con Terraform se borran también el pool y el proveedor de WIF, la service account de despliegue, la métrica, la alerta y el canal de correo. Un pool borrado se puede recuperar durante 30 días, y mientras tanto su ID no se puede reutilizar; por eso el ID del pool lleva un sufijo (`wif_pool_suffix`).
    Revisar que el plan diga `0 to add, 0 to change, N to destroy` y confirmar con `yes`. Cloud SQL tarda unos minutos.
 3. **Lo que Terraform no gestiona:**
    - Imágenes en Artifact Registry: se borran con el repositorio en el paso 2. Si el repo no se borró por tener imágenes: `gcloud artifacts repositories delete quotes --location us-central1`.
