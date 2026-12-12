@@ -7,9 +7,13 @@ locals {
     "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
+    "iamcredentials.googleapis.com", # short-lived tokens for the deploy account (WIF)
+    "logging.googleapis.com",
+    "monitoring.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "sqladmin.googleapis.com",
+    "sts.googleapis.com", # token exchange of Workload Identity Federation
   ]
 }
 

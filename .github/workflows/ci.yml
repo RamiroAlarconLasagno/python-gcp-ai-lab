@@ -1,0 +1,96 @@
+# .github/workflows/ci.yml
+# CI en cada push y pull request: lint, tipos, tests con PostgreSQL + pgvector,
+# gitleaks sobre el historial y docker build sin push. Los tests que llaman a
+# Google (marca "manual") no corren aquí: no hay credenciales de Google en CI.
+#
+# Las acciones están fijadas por SHA de commit (el tag va en el comentario);
+# verificadas en la API de GitHub el 2026-12-01.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.7" # la misma versión que el Dockerfile
+
+jobs:
+  lint:
+    name: ruff y mypy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run mypy app
+
+  test:
+    name: pytest (unitarios e integración)
+    runs-on: ubuntu-24.04
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17 # la misma imagen que docker-compose.yml
+        env:
+          POSTGRES_USER: quotes
+          POSTGRES_PASSWORD: quotes
+          POSTGRES_DB: quotes
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U quotes -d quotes"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      # Credenciales de la base efímera del job, iguales a las de compose; no son secretos.
+      DATABASE_URL: postgresql+asyncpg://quotes:quotes@localhost:5432/quotes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      - run: uv run alembic upgrade head
+      # Todo menos "manual" (llamadas reales a Gemini): unitarios + integración con la base.
+      - run: uv run pytest -m "not manual"
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # historial completo, no solo el último commit
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Sin comentarios en el PR: así basta el permiso contents: read.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          # Sin artefacto SARIF: en un repo público repetiría el hallazgo fuera del log.
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  docker:
+    name: docker build (sin push)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # Sin artefacto .dockerbuild (registro del build); el resumen del job queda.
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          push: false
+          tags: quotes-api:ci

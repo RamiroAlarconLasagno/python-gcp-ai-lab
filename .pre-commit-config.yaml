@@ -10,6 +10,13 @@ repos:
   # Lint and type checks run through uv so they use the versions pinned in uv.lock.
   - repo: local
     hooks:
+      # Author and committer must use the GitHub noreply email (CLAUDE.md, Privacy).
+      - id: noreply-email
+        name: git email is GitHub noreply
+        entry: uv run python scripts/check_git_email.py
+        language: unsupported
+        always_run: true
+        pass_filenames: false
       - id: ruff
         name: ruff check
         entry: uv run ruff check

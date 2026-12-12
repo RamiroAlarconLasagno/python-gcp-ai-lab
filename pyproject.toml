@@ -5,7 +5,7 @@ version = "0.1.0"
 description = "Portfolio lab: a fictional shipping quote service with a Gemini-powered assistant (RAG and a small agent) on Google Cloud."
 readme = "README.md"
 authors = [
-    { name = "Ramiro Alarcon Lasagno", email = "ing.ramiro.a.l@gmail.com" }
+    { name = "Ramiro Alarcon Lasagno" }
 ]
 requires-python = ">=3.13"
 dependencies = [
@@ -13,6 +13,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
     "google-genai>=3.6.1",
+    "httpx2>=2.16.2",
     "pgvector>=0.5.1",
     "pydantic-settings>=2.16.3",
     "sqlalchemy[asyncio]>=2.1.9",

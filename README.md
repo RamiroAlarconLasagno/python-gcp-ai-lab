@@ -21,9 +21,12 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 3.2 | Fictional policies in Markdown, chunking by section | local | [docs/etapas/3.2.md](docs/etapas/3.2.md) |
 | 3.3 | Embeddings and pgvector index (HNSW), hash-based ingestion job | verified in GCP | [docs/etapas/3.3.md](docs/etapas/3.3.md) |
 | 3.4 | RAG assistant `POST /ask` with sources and a similarity threshold | verified in GCP | [docs/etapas/3.4.md](docs/etapas/3.4.md) |
-| 3.5 | Evaluation bank (42 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
+| 3.5 | Evaluation bank (45 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
 | 3.6 | Agent `POST /agent` with `search_policies` and `get_quote` | verified in GCP | [docs/etapas/3.6.md](docs/etapas/3.6.md) |
-| 4.x+ | Operations, CI/CD | pending | |
+| 4.1 | JSON logs for Cloud Logging (`request_id`, latency, Gemini tokens), 5xx log-based metric and email alert | local | [docs/etapas/4.1.md](docs/etapas/4.1.md) |
+| 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build | local | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
+| 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | local | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
+| 4.4+ | Rollback, full Terraform | pending | |
 
 Design notes: [docs/design/](docs/design/).
 
@@ -84,6 +87,8 @@ terraform -chdir=infra/bootstrap init
 terraform -chdir=infra/bootstrap apply
 
 # 2. APIs, Artifact Registry and the runtime service account (the registry must exist before the push)
+#    Every infra/ plan or apply needs the alert email: Read-Host asks for it, so it never lands in a file or the shell history.
+$env:TF_VAR_alert_email = Read-Host "Correo para alertas"
 terraform -chdir=infra init
 terraform -chdir=infra apply -var "image=unused" -target=google_project_service.enabled -target=google_artifact_registry_repository.docker -target=google_service_account.runtime
 
@@ -92,11 +97,15 @@ gcloud auth configure-docker us-central1-docker.pkg.dev
 docker build -t us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag> .
 docker push us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>
 
-# 4. Everything else (Cloud SQL, secret, Cloud Run service, migration and ingestion jobs)
+# 4. Everything else (Cloud SQL, secret, Cloud Run service, jobs, WIF, log-based metric and alert)
 terraform -chdir=infra apply -var "image=us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>"
 gcloud run jobs execute quotes-migrate --region us-central1 --wait
 gcloud run jobs execute quotes-ingest --region us-central1 --wait   # policies/ ships in the image
 ```
+
+After the first deploy, `.github/workflows/deploy.yml` builds, pushes and deploys from `main` with Workload Identity Federation (see [ND-005](docs/design/005-ci-cd-and-wif.md)); it only runs by hand or when the repository variable `DEPLOY_ENABLED` is `true`. The alert email comes from `TF_VAR_alert_email` (step 2); never commit it.
+
+**If the alert policy fails with `Error 404: Cannot find metric(s) that match type = logging.googleapis.com/user/quotes-api-5xx` on the first apply:** a new log-based metric takes up to 10 minutes to become visible to Cloud Monitoring. Wait 10 minutes, then run a new `plan` (it should show `1 to add`) and `apply`. A `time_sleep` resource could wait automatically, but it was left out for simplicity (see [ND-005](docs/design/005-ci-cd-and-wif.md)).
 
 The service is private: call it with an identity token.
 
@@ -109,7 +118,7 @@ curl.exe -H "Authorization: Bearer $(gcloud auth print-identity-token)" <service
 ### Retire
 
 ```
-terraform -chdir=infra destroy -var "image=unused"
+terraform -chdir=infra destroy -var "image=unused" -var "alert_email=unused@example.com"   # destroy does not use the email
 terraform -chdir=infra/bootstrap destroy
 bash scripts/inventario.sh   # nothing from the lab should remain
 ```
@@ -131,7 +140,8 @@ Lint and types: `uv run ruff check .` and `uv run mypy app`.
 
 ```
 uv run python -m evaluation.run --model gemini-3.1-flash-lite           # needs the local db migrated and ingested
-uv run python -m evaluation.run --model gemini-3.1-flash-lite --reprice # recompute the cost after editing prices.toml
+uv run python -m evaluation.run --model gemini-3.1-flash-lite --reprice docs/evidencia/b3/<report>.json # recompute the cost after editing prices.toml
+uv run python -m evaluation.failures docs/evidencia/b3/<report>.json   # offline failure report in docs/evidencia/b3/fallos/
 ```
 
-Cases are in `evaluation/cases.jsonl`, and the thresholds in `evaluation/thresholds.toml`, committed before the first run. The script writes `docs/evidencia/b3/eval-<model>.md` and `.json` with tokens and estimated cost, and exits with code 1 if any metric is below its threshold.
+Cases are in `evaluation/cases.jsonl`, and the thresholds in `evaluation/thresholds.toml`, committed before the first run. The script writes `docs/evidencia/b3/eval-<model>-<UTC date and time>.md` and `.json` with tokens, estimated cost, the git commit and the sha256 of each prompt. It never overwrites an earlier run, and exits with code 1 if any metric is below its threshold.

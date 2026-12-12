@@ -25,6 +25,8 @@ wheels/
 *.tfstate
 *.tfstate.*
 *.tfvars
+# Saved plans can contain sensitive variable values (for example alert_email).
+*.tfplan
 
 # Google Cloud credentials
 application_default_credentials.json

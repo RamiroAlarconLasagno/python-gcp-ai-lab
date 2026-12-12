@@ -108,3 +108,21 @@ def test_candidates_give_similarity_below_threshold() -> None:
     md = trace.render(data({"cand_a": [row]}, []))
     assert "| rag-19 | sin respuesta | 0.591 (bajo el umbral) |" in md
     assert "  | 1 | d | s | 7 | 0.5912 | no |" in md
+
+
+def test_judge_verdict_on_another_answer_is_not_attributed() -> None:
+    rows = {"cand_a": [ask_row("rag-09", "answerable", "Una vez, en 5 días hábiles (corrida nueva).", [["d", "s"]])],
+            "cand_b": [ask_row("rag-09", "answerable", "Una vez, en 5 días hábiles.", [["d", "s"]])]}
+    inputs = data(rows, [judge_result("rag-09", "cand_a", "ok", VERDICT),
+                         judge_result("rag-09", "cand_b", "ok", VERDICT)])
+    payload = inputs["judge_runs"]["judge-all"]
+    payload["_csv_rows"] = inputs["csv_rows"]
+    trace.keep_same_answer(payload, inputs["evals"])
+    # cand_a cambió de respuesta: su veredicto se descarta; cand_b es la misma respuesta y se conserva.
+    assert [r["label"] for r in payload["results"]] == ["cand_b"]
+    assert [r["label"] for r in payload["_other_answer"]] == ["cand_a"]
+    md = trace.render(inputs)
+    assert "| A: — · B: 1 |" not in md  # cand_a no aparece en el resumen
+    assert "B: 1" in md and "A: 1" not in md
+    assert "`judge-all`: 1 veredictos descartados" in md
+    assert "`judge-all` juzgó otra respuesta de este candidato" in md

@@ -1,20 +1,30 @@
 # app/main.py
 """API HTTP: health, cotizaciones (se guardan), preguntas sobre políticas (/ask) y agente."""
 
+import logging
+import re
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import agent, llm, rag
 from app.config import get_settings
 from app.db import get_engine, get_quote, save_quote
+from app.logs import request_id_var, setup_logging, trace_var
 from app.quoting import calculate_quote
+
+setup_logging()
+logger = logging.getLogger("app.request")
+
+# Un X-Request-ID entrante se reutiliza solo si es corto y sin caracteres raros.
+REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 PositiveDecimal = Annotated[Decimal, Field(gt=0)]
 
@@ -31,6 +41,40 @@ app = FastAPI(
     description="Fictional shipping quotes in ARS (portfolio lab).",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Asigna request_id (y la traza de Cloud Run) a los logs de la solicitud y registra su latencia."""
+    incoming = request.headers.get("x-request-id", "")
+    request_id = incoming if REQUEST_ID_PATTERN.fullmatch(incoming) else uuid.uuid4().hex
+    trace_header = request.headers.get("x-cloud-trace-context", "")
+    trace = (f"projects/{get_settings().google_cloud_project}/traces/{trace_header.split('/')[0]}"
+             if trace_header else None)
+    request_token, trace_token = request_id_var.set(request_id), trace_var.set(trace)
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Request-ID"] = request_id
+        return response
+    except Exception:
+        logger.exception("unhandled error")
+        raise
+    finally:
+        logger.log(
+            logging.ERROR if status_code >= 500 else logging.INFO,
+            "request",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": status_code,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        request_id_var.reset(request_token)
+        trace_var.reset(trace_token)
 
 
 class QuoteRequest(BaseModel):
@@ -178,6 +222,7 @@ class AgentResponse(BaseModel):
 def llm_unavailable(error: Exception) -> HTTPException:
     """Error de Gemini (cuota, timeout, 5xx) como 503 con el formato de errores de la API."""
     reason = getattr(error, "code", None) or type(error).__name__
+    logger.error("llm unavailable", extra={"reason": str(reason), "error_type": type(error).__name__})
     return HTTPException(
         status_code=503,
         detail=error_detail(["llm"], f"El modelo no respondió: {reason}", "llm_unavailable"),
