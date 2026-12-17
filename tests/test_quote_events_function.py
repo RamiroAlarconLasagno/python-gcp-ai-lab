@@ -5,6 +5,8 @@ import base64
 import importlib.util
 import json
 import sys
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -12,6 +14,9 @@ from typing import Any
 import pytest
 from cloudevents.http import CloudEvent
 from google.api_core.exceptions import ServiceUnavailable
+
+from app.quoting import calculate_quote
+from scripts.publish_quote_event import build_event
 
 QUOTE_ID = "11111111-2222-4333-8444-555555555555"
 TABLE = "demo-project.quotes_lab.quote_events"
@@ -180,3 +185,16 @@ def test_invalid_event_is_discarded_without_retry(bigquery: FakeBigQuery, body: 
     assert bigquery.queries == []
     [entry] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert entry["message"] == "quote event discarded"
+
+
+def test_manual_event_from_script_is_accepted() -> None:
+    """El evento de scripts/publish_quote_event.py pasa la validación, con los valores del cotizador."""
+    parsed = fn.parse_event(build_event(QUOTE_ID, datetime(2026, 12, 17, 12, tzinfo=UTC)))
+    quote = calculate_quote(
+        zone="amba", weight_kg=Decimal("2.5"), length_cm=Decimal(20),
+        width_cm=Decimal(15), height_cm=Decimal(10), mode="standard",
+    )
+    assert parsed["quote_id"] == QUOTE_ID
+    assert parsed["billable_weight_kg"] == quote.billable_weight_kg
+    assert parsed["total"] == quote.total
+    assert parsed["delivery_days"] == quote.delivery_days
