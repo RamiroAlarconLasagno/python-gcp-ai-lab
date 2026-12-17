@@ -82,9 +82,10 @@ resource "google_cloud_run_v2_service" "api" {
   }
 
   # The image is deployed by CD (.github/workflows/deploy.yml); Terraform sets it only
-  # when it creates the service. Only the image is ignored.
+  # when it creates the service. gcloud writes client and client_version on every
+  # deploy: they record the last tool used, not configuration.
   lifecycle {
-    ignore_changes = [template[0].containers[0].image]
+    ignore_changes = [template[0].containers[0].image, client, client_version]
   }
 
   depends_on = [
@@ -148,9 +149,10 @@ resource "google_cloud_run_v2_job" "jobs" {
     }
   }
 
-  # Same as the service: CD updates the image of the jobs.
+  # Same as the service: CD updates the image of the jobs, and gcloud writes
+  # client and client_version.
   lifecycle {
-    ignore_changes = [template[0].template[0].containers[0].image]
+    ignore_changes = [template[0].template[0].containers[0].image, client, client_version]
   }
 
   depends_on = [
