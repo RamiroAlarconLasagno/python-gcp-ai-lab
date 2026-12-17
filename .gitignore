@@ -32,5 +32,9 @@ wheels/
 application_default_credentials.json
 *-key.json
 
+# Generated data (stage 5.1 CSV files) and the zipped function source for Terraform
+data/
+infra/.build/
+
 # Private local notes (study plan): never versioned
 privado/

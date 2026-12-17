@@ -1,0 +1,5 @@
+# functions/quote_events/requirements.txt
+# Dependencies of the Cloud Run function (built by Cloud Build, runtime python313).
+# Same versions as the dev group in pyproject.toml, checked on PyPI on 2026-12-17.
+functions-framework==3.10.3
+google-cloud-bigquery==3.47.2

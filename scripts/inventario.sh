@@ -81,6 +81,10 @@ if api_on pubsub.googleapis.com; then
   run gcloud pubsub subscriptions list --project "$PROJECT" --format="table(name.basename(),topic.basename())"
 fi
 
+section "Eventarc: disparadores (el de la función crea su propia suscripción)"
+api_on eventarc.googleapis.com && run gcloud eventarc triggers list --project "$PROJECT" \
+  --location "$REGION" --format="table(name.basename(),transport.pubsub.topic.basename(),labels.lab)"
+
 section "BigQuery: datasets"
 api_on bigquery.googleapis.com && { bq ls --project_id "$PROJECT" 2>&1 || echo "(no se pudo listar)"; }
 

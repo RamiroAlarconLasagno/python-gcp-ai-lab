@@ -6,10 +6,15 @@ locals {
   services = [
     "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
+    "bigquery.googleapis.com",       # stage 5.1 and 5.2
+    "cloudbuild.googleapis.com",     # builds the function container
+    "cloudfunctions.googleapis.com", # Cloud Run functions (2nd gen) API
+    "eventarc.googleapis.com",       # Pub/Sub trigger of the function
     "iam.googleapis.com",
     "iamcredentials.googleapis.com", # short-lived tokens for the deploy account (WIF)
     "logging.googleapis.com",
     "monitoring.googleapis.com",
+    "pubsub.googleapis.com", # quote.created events
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "sqladmin.googleapis.com",

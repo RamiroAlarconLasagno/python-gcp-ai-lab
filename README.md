@@ -26,7 +26,9 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 4.1 | JSON logs for Cloud Logging (`request_id`, latency, Gemini tokens), 5xx log-based metric and email alert | verified in GCP; alert configured, not fired | [docs/etapas/4.1.md](docs/etapas/4.1.md) |
 | 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build; `main` protected by a ruleset | verified on GitHub; broken PR blocked by the ruleset | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
 | 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | verified in GCP; merge to `main` deployed automatically | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
-| 4.4+ | Rollback, full Terraform | pending | |
+| 5.1 | BigQuery batch load: synthetic CSV, validation with rejected rows, load and known-result queries | local | [docs/etapas/5.1.md](docs/etapas/5.1.md) |
+| 5.2 | `quote.created` on Pub/Sub, Cloud Run function (2nd gen) writing to BigQuery idempotently | local | [docs/etapas/5.2.md](docs/etapas/5.2.md) |
+| 4.4, 4.5 | Rollback, full Terraform | pending | |
 
 Design notes: [docs/design/](docs/design/).
 
@@ -97,7 +99,8 @@ gcloud auth configure-docker us-central1-docker.pkg.dev
 docker build -t us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag> .
 docker push us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>
 
-# 4. Everything else (Cloud SQL, secret, Cloud Run service, jobs, WIF, log-based metric and alert)
+# 4. Everything else (Cloud SQL, secret, Cloud Run service, jobs, WIF, log-based metric and alert,
+#    BigQuery dataset, Pub/Sub topic and the quote events function)
 terraform -chdir=infra apply -var "image=us-central1-docker.pkg.dev/python-gcp-ai-lab/quotes/api:<tag>"
 gcloud run jobs execute quotes-migrate --region us-central1 --wait
 gcloud run jobs execute quotes-ingest --region us-central1 --wait   # policies/ ships in the image

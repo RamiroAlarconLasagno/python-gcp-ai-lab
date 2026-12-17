@@ -66,6 +66,12 @@ resource "google_cloud_run_v2_service" "api" {
         }
       }
 
+      # Only the service publishes quote.created (stage 5.2); the jobs do not need it.
+      env {
+        name  = "QUOTE_EVENTS_TOPIC"
+        value = google_pubsub_topic.quote_events.id
+      }
+
       volume_mounts {
         name       = "cloudsql"
         mount_path = "/cloudsql"
