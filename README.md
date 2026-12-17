@@ -24,8 +24,8 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 3.5 | Evaluation bank (45 cases, thresholds fixed beforehand), model choice | local | [docs/etapas/3.5.md](docs/etapas/3.5.md) |
 | 3.6 | Agent `POST /agent` with `search_policies` and `get_quote` | verified in GCP | [docs/etapas/3.6.md](docs/etapas/3.6.md) |
 | 4.1 | JSON logs for Cloud Logging (`request_id`, latency, Gemini tokens), 5xx log-based metric and email alert | verified in GCP; alert configured, not fired | [docs/etapas/4.1.md](docs/etapas/4.1.md) |
-| 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build; `main` protected by a ruleset | verified on GitHub; broken-PR check pending | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
-| 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | verified in GCP (manual dispatch); post-CD plan pending | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
+| 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build; `main` protected by a ruleset | verified on GitHub; broken PR blocked by the ruleset | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
+| 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | verified in GCP; merge to `main` deployed automatically | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
 | 4.4+ | Rollback, full Terraform | pending | |
 
 Design notes: [docs/design/](docs/design/).
