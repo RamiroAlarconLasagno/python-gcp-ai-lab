@@ -1,7 +1,7 @@
 <!-- docs/design/005-ci-cd-and-wif.md -->
 # ND-005: CI/CD with GitHub Actions and Workload Identity Federation
 
-- **Status:** proposed
+- **Status:** accepted (applied and verified on GitHub and GCP, December 2026)
 - **Date:** 2026-12-01
 - **Authoring:** AI-assisted draft, to be reviewed by Ramiro.
 
@@ -92,10 +92,27 @@ Ramiro ran `terraform validate`, `plan` and `apply` from his terminal, with Avas
   4. The plan file and `TF_VAR_alert_email` were cleaned up.
 - **Not automated:** a `time_sleep` resource between the metric and the alert would avoid the retry on a fresh environment. It was rejected for simplicity: it adds a provider, it slows down every apply that recreates the metric, and the failure is rare (first creation only), harmless (nothing half-built remains) and documented in the README.
 
+## Verified on GitHub and GCP
+
+Ramiro checked everything by hand between 12 and 16 December 2026.
+
+- **Branch protection:** a repository ruleset on `main`, with no bypass, requires a pull request and the four CI checks.
+  - "Do not require status checks on creation" is enabled, only so that `main` could be created from a commit that had never run CI. In the API it is `do_not_enforce_on_create`. Updates to `main` still require the checks.
+- **CI:** green in its first 5 runs (push and pull request). Build records and the gitleaks SARIF are not uploaded as artifacts (`DOCKER_BUILD_RECORD_UPLOAD` and `GITLEAKS_ENABLE_UPLOAD_ARTIFACT` set to `false`). In a public repository, a SARIF would repeat a leaked secret outside the log.
+- **First merge:** PR #1 (`develop` → `main`) passed all checks and was merged; `main` is now the default branch.
+- **CD:** the push to `main` skipped the deploy, as expected with `DEPLOY_ENABLED` empty. A manual `workflow_dispatch` run on `main` deployed in 2 min 39 s, and the smoke tests returned `{"status":"ok"}` and `total=12800.00`.
+  - Cloud Run audit logs show the update made by `quotes-deployer`, so no JSON key was involved.
+  - The image tag resolves to the digest of the active revision, which serves 100 % of traffic.
+  - The rest of the service configuration was unchanged.
+- **Private service:** a request without a token was rejected with 403.
+- **Observability:** app logs reach Cloud Logging as `jsonPayload` with `request_id`, `latency_ms`, `status_code`, `path` and trace. The metric and the alert policy match this note.
+- **Alert:** configured, not fired. No 5xx was caused on purpose.
+- **Not verified:** an automatic deploy on push (`DEPLOY_ENABLED=true`), and a pull request with a broken test being blocked (pending).
+
 ## Consequences and limitations
 
 - **Terraform validation is not done by Claude.** `terraform validate` and `plan` fail inside Claude Code while Avast is on: the provider plugins do not answer. Ramiro runs them.
-- **Possible drift outside the image.** Only the image is ignored. If `gcloud run … update` sets other fields (for example `client` and `client_version`), `terraform plan` will show them, and that will be handled when seen.
+- **Possible drift outside the image.** Only the image is ignored. `gcloud run … update` also records the client that made the change (`client`, `client_version`) on the service and the jobs. Those fields are not in the Terraform configuration, so the first `terraform plan` after a CD deploy may show them as in-place changes. Pending: run that plan. If it shows only those fields, add them to `ignore_changes` rather than applying, because every deploy would set them again.
 - **What the pipelines need on GitHub:**
   - `workflow_dispatch` only appears once the workflow file is on the default branch;
   - deploys only work from `main`, which must exist on GitHub;
