@@ -14,7 +14,7 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import agent, llm, rag
+from app import agent, events, llm, rag
 from app.config import get_settings
 from app.db import get_engine, get_quote, save_quote
 from app.logs import request_id_var, setup_logging, trace_var
@@ -131,7 +131,7 @@ async def health() -> dict[str, str]:
 
 @app.post("/quotes")
 async def create_quote(request: QuoteRequest) -> QuoteResponse:
-    """Calcula una cotización, la guarda y la devuelve con su id y vencimiento.
+    """Calcula una cotización, la guarda, publica «quote.created» y la devuelve con su id y vencimiento.
 
     Un error de negocio del cotizador responde 422 con el mismo formato que los
     errores de Pydantic: una lista de {loc, msg, type}.
@@ -158,6 +158,8 @@ async def create_quote(request: QuoteRequest) -> QuoteResponse:
         height_cm=request.height_cm,
         quote=quote,
     )
+    # Después de confirmar la persistencia; si falla, se registra y se responde igual.
+    await events.publish_quote_created(record)
     return QuoteResponse.model_validate(record)
 
 

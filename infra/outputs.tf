@@ -39,3 +39,18 @@ output "deployer_service_account" {
   description = "Deploy service account email (GitHub secret GCP_DEPLOY_SA)."
   value       = google_service_account.deployer.email
 }
+
+output "batch_quotes_table" {
+  description = "BigQuery table for the batch load (--table of scripts/batch_quotes.py)."
+  value       = "${var.project_id}.${google_bigquery_dataset.quotes_lab.dataset_id}.${google_bigquery_table.batch_quotes.table_id}"
+}
+
+output "quote_events_table" {
+  description = "BigQuery table written by the quote events function."
+  value       = "${var.project_id}.${google_bigquery_dataset.quotes_lab.dataset_id}.${google_bigquery_table.quote_events.table_id}"
+}
+
+output "quote_events_topic" {
+  description = "Pub/Sub topic for quote.created events."
+  value       = google_pubsub_topic.quote_events.id
+}

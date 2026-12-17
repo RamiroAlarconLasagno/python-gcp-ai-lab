@@ -60,7 +60,10 @@ GitHub's OIDC token is exchanged for short-lived credentials of a deploy service
   4. Update `quotes-api`, so the new revision starts on a migrated schema.
   5. Smoke test with an ID token whose audience is the service URL: `/health`, then `POST /quotes` with a known request that must total `12800.00`.
 - **Ingestion is not run automatically:** it spends embedding tokens when policies change. It is run by hand.
-- **Terraform and CD share the service and jobs.** `lifecycle { ignore_changes = [<image>] }` on the service and the jobs, and nothing else. Terraform sets the image only when it creates them; after that, CD owns the image. Everything else (env vars, scaling, IAM) stays in Terraform.
+- **Terraform and CD share the service and jobs.** `lifecycle { ignore_changes = [<image>, client, client_version] }` on the service and the jobs, and nothing else.
+  - Terraform sets the image only when it creates them; after that, CD owns the image.
+  - `gcloud run … update` writes `client` ("gcloud") and `client_version` on every deploy. They record the last tool that changed the resource; they are not configuration. Without ignoring them, every plan after a deploy shows 3 in-place changes, and applying them would only clear the fields until the next deploy.
+  - Everything else (env vars, scaling, resources, IAM) stays in Terraform.
 - **Repository secrets:** `GCP_WIF_PROVIDER` (output `workload_identity_provider`, format `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/github-actions`) and `GCP_DEPLOY_SA` (output `deployer_service_account`).
   - Neither one grants access on its own: only a token from this repository on `main` can use them.
   - They are stored as secrets anyway, so GitHub masks them in the logs, which are public in this repository.
@@ -100,19 +103,22 @@ Ramiro checked everything by hand between 12 and 16 December 2026.
   - "Do not require status checks on creation" is enabled, only so that `main` could be created from a commit that had never run CI. In the API it is `do_not_enforce_on_create`. Updates to `main` still require the checks.
 - **CI:** green in its first 5 runs (push and pull request). Build records and the gitleaks SARIF are not uploaded as artifacts (`DOCKER_BUILD_RECORD_UPLOAD` and `GITLEAKS_ENABLE_UPLOAD_ARTIFACT` set to `false`). In a public repository, a SARIF would repeat a leaked secret outside the log.
 - **First merge:** PR #1 (`develop` → `main`) passed all checks and was merged; `main` is now the default branch.
-- **CD:** the push to `main` skipped the deploy, as expected with `DEPLOY_ENABLED` empty. A manual `workflow_dispatch` run on `main` deployed in 2 min 39 s, and the smoke tests returned `{"status":"ok"}` and `total=12800.00`.
+- **CD, manual:** the first push to `main` skipped the deploy, as expected without `DEPLOY_ENABLED`. A manual `workflow_dispatch` run on `main` deployed in 2 min 39 s, and the smoke tests returned `{"status":"ok"}` and `total=12800.00`.
+- **CD, automatic:** with `DEPLOY_ENABLED=true`, the merge of PR #3 triggered CI and the deploy from the push to `main`, with no manual step. The deploy finished in 1 min 58 s, and the new revision serves 100 % of traffic. The variable was removed afterwards.
+- **Broken pull request blocked:** a pull request with a test that fails on purpose had the two required pytest checks (push and pull_request events) failing, and merging was disabled. It was closed without merging, and the branch was deleted.
   - Cloud Run audit logs show the update made by `quotes-deployer`, so no JSON key was involved.
   - The image tag resolves to the digest of the active revision, which serves 100 % of traffic.
   - The rest of the service configuration was unchanged.
 - **Private service:** a request without a token was rejected with 403.
 - **Observability:** app logs reach Cloud Logging as `jsonPayload` with `request_id`, `latency_ms`, `status_code`, `path` and trace. The metric and the alert policy match this note.
-- **Alert:** configured, not fired. No 5xx was caused on purpose.
-- **Not verified:** an automatic deploy on push (`DEPLOY_ENABLED=true`), and a pull request with a broken test being blocked (pending).
+- **Error found in Cloud Logging:** the 403 for a request without a token. It is rejected by Cloud Run before reaching the app, so it is not a 5xx.
+- **Alert:** configured, not fired. No 5xx was caused on purpose, and email delivery was not tested.
+- **Terraform after CD:** the first plan showed `0 to add, 3 to change, 0 to destroy`, only `client` and `client_version` on the service and both jobs. It was not applied; those fields were added to `ignore_changes` instead (see section 3).
 
 ## Consequences and limitations
 
 - **Terraform validation is not done by Claude.** `terraform validate` and `plan` fail inside Claude Code while Avast is on: the provider plugins do not answer. Ramiro runs them.
-- **Possible drift outside the image.** Only the image is ignored. `gcloud run … update` also records the client that made the change (`client`, `client_version`) on the service and the jobs. Those fields are not in the Terraform configuration, so the first `terraform plan` after a CD deploy may show them as in-place changes. Pending: run that plan. If it shows only those fields, add them to `ignore_changes` rather than applying, because every deploy would set them again.
+- **Ignored fields can hide changes.** Changing the image, `client` or `client_version` outside CD (for example by hand in the console) would not show up in `terraform plan`. Every other field of the service and the jobs is still compared.
 - **What the pipelines need on GitHub:**
   - `workflow_dispatch` only appears once the workflow file is on the default branch;
   - deploys only work from `main`, which must exist on GitHub;

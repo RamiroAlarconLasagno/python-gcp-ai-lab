@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     generation_model: str = "gemini-3.1-flash-lite"
     embedding_model: str = "gemini-embedding-2"
 
+    # Tópico de Pub/Sub para «quote.created» (projects/<id>/topics/<nombre>). Vacío: no se publica.
+    quote_events_topic: str = ""
+
     database_url: str = ""
     db_user: str = ""
     db_password: str = ""

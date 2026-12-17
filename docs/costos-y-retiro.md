@@ -43,6 +43,28 @@ Fuente: página de precios de Google Cloud Observability y página de precios de
 
 **Total esperado mientras exista el entorno:** como máximo US$0,35 por mes por la alerta, más el almacenamiento de imágenes. El resto entra en los niveles gratuitos.
 
+## B5: BigQuery, Pub/Sub y Cloud Run functions (etapas 5.1 y 5.2)
+
+Fuente: páginas oficiales de precios consultadas el 2026-12-17: BigQuery, Pub/Sub, Cloud Run (incluye Cloud Run functions), Cloud Build, Artifact Registry, Cloud Storage y Eventarc. Las cifras son textuales salvo donde se indica.
+
+| Recurso | Cobra sin tráfico | Precio y nivel gratuito | Con el uso del lab |
+|---|---|---|---|
+| Dataset `quotes_lab` (multirregión US) y tablas `batch_quotes` y `quote_events` | Sí, por almacenamiento | Almacenamiento lógico activo: US$0,000031507 por GiB-hora (≈ US$0,023 por GiB-mes). Los primeros 10 GiB por mes son gratis. | Unos cientos de KB: gratis. |
+| Consultas y MERGE de BigQuery (bajo demanda) | No | US$6,25 por TiB procesado; el primer TiB por mes es gratis. Mínimo facturado: 10 MB por consulta y 10 MB por tabla referenciada. | Cada MERGE de la función factura al menos 10 MB: el TiB gratis cubre unos 100.000 eventos. |
+| Cargas por lotes (`load`) | No | La página lista como gratis los "Standard load jobs into BigQuery native tables" (en la sección de transferencia de datos). | Gratis. |
+| Dry run | No | "You are not charged for performing a dry run" (documentación de BigQuery, «Running queries», consultada el 2026-12-17; la página de precios no lo menciona). | Gratis. |
+| Lectura de logs (Explorador de registros, `gcloud logging read`) | No | Página de precios de Observability: el almacenamiento de logs incluye "No additional charges for querying and analyzing log data". | Gratis; solo se paga la ingesta, que ya existe. |
+| Tópico `quote-events` y la suscripción que crea Eventarc | No (sin mensajes retenidos) | US$40 por TiB de throughput; los primeros 10 GiB por mes son gratis. Se cobra un mínimo de 1 KB por solicitud. Mensajes retenidos: US$0,27 por GiB-mes. | Unos KB: gratis. |
+| Disparador de Eventarc (fuente Pub/Sub) | No | US$0 por millón de eventos de fuentes de Google y de Pub/Sub; el transporte se cobra como Pub/Sub. | Gratis. |
+| Función `quote-events` (Cloud Run, mínimo 0 instancias) | **No** | Con facturación por solicitud, gratis por mes: 180.000 vCPU-segundos, 360.000 GiB-segundos y 2 millones de solicitudes. "Idle instances that are not minimum instances are not charged." | Gratis. |
+| Compilaciones de Cloud Build (una por cada cambio del código de la función) | No | 2.500 minutos gratis por mes en `e2-standard-2` (promoción, "subject to change"); después, US$0,006 por minuto. | Unos minutos por despliegue: gratis. |
+| Repositorio `quotes-functions` (imágenes de la función) | Sí, por GB almacenado | 0,5 GiB-mes gratis por cuenta de facturación; después, US$0,000136986 por GiB-hora (≈ US$0,10 por GiB-mes). | Cada compilación agrega una imagen; se borra con `destroy`. |
+| Bucket `python-gcp-ai-lab-function-sources` (zip del código) | Sí, por GB almacenado | Standard en us-central1: US$0,000027397 por GiB-hora (≈ US$0,02 por GiB-mes). Nivel Always Free: **no verificado** (la parte leída no era textual). | Unos KB por versión del código. |
+| Buckets `gcf-v2-sources-*` y `gcf-v2-uploads-*` | Sí, por GB almacenado | Igual que el bucket anterior. | La documentación los describe para `gcloud functions deploy`. Con el código en un bucket propio puede que no se creen: revisar con el inventario después del apply. |
+| Cuentas de servicio y permisos | No | IAM no tiene costo. | — |
+
+**Total esperado:** centavos, dentro de los niveles gratuitos, mientras el tráfico sea el del lab. Lo único que crece solo es el almacenamiento de imágenes de la función (una por compilación).
+
 ## Cómo se retira (bloque B6)
 
 Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
@@ -58,14 +80,16 @@ Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
 3. **Lo que Terraform no gestiona:**
    - Imágenes en Artifact Registry: se borran con el repositorio en el paso 2. Si el repo no se borró por tener imágenes: `gcloud artifacts repositories delete quotes --location us-central1`.
    - Backups de Cloud SQL: los automáticos están desactivados; comprobar con el inventario que no queda ninguno manual.
-   - Repos `gcf-artifacts` que crea Cloud Functions (si alguna etapa la usó): `gcloud artifacts repositories list` y borrarlos.
+   - Repos `gcf-artifacts` que crea Cloud Functions (si alguna etapa la usó): `gcloud artifacts repositories list` y borrarlos. La función de 5.2 usa el repositorio `quotes-functions`, que Terraform borra en el paso 2.
+   - Etapa 5.2: Terraform borra la función, el disparador de Eventarc (y con él la suscripción que creó), el tópico, el dataset con sus tablas (`delete_contents_on_destroy`), el bucket de fuentes (`force_destroy`), el repositorio `quotes-functions` y las tres cuentas de la función. Si el inventario muestra buckets `gcf-v2-sources-*`, `gcf-v2-uploads-*` o `gcf-sources-*`, no los gestiona Terraform: borrarlos a mano después de revisarlos.
+   - Etapa 5.1: borrar la carpeta local `data/batch/`.
    - La credencial de Docker para Artifact Registry (local, no cobra): quitar `us-central1-docker.pkg.dev` de `credHelpers` en `%USERPROFILE%\.docker\config.json`.
 4. **Destruir el bucket del estado** (al final, porque guarda el estado del paso 2):
    ```
    terraform -chdir=infra/bootstrap destroy
    ```
    `force_destroy = true` borra también las versiones viejas del estado.
-5. **Inventario final**: `bash scripts/inventario.sh` no debe listar instancias de Cloud SQL, servicios ni jobs de Cloud Run, buckets, repos de Artifact Registry ni secretos del laboratorio.
+5. **Inventario final**: `bash scripts/inventario.sh` no debe listar instancias de Cloud SQL, servicios ni jobs de Cloud Run, funciones, tópicos de Pub/Sub, disparadores de Eventarc, datasets de BigQuery, buckets, repos de Artifact Registry ni secretos del laboratorio.
 6. Al día siguiente, revisar en Facturación → Informes que el costo diario de Cloud SQL bajó a cero.
 
 Nota: un nombre de instancia de Cloud SQL borrada no se puede reutilizar durante un tiempo; por eso el nombre lleva un sufijo aleatorio (`random_id`) y un `apply` posterior crea otro nombre.
