@@ -69,11 +69,23 @@ Each account has only what it needs:
 | `quotes-runtime` (API) | `roles/pubsub.publisher` | topic `quote-events` |
 | `quotes-fn-runtime` (function) | `roles/bigquery.jobUser`; `roles/bigquery.dataEditor` | project (jobs have no narrower scope); table `quote_events` |
 | `quotes-fn-trigger` (Eventarc trigger) | `roles/run.invoker` | the function's Cloud Run service |
-| `quotes-fn-builder` (Cloud Build) | `roles/logging.logWriter`; `roles/artifactregistry.writer`; `roles/storage.objectViewer` | project; repository `quotes-functions`; source bucket |
+| `quotes-fn-builder` (Cloud Build) | `roles/logging.logWriter`; `roles/artifactregistry.writer`; `roles/storage.objectViewer` | project; repository `quotes-functions`; source bucket; Google-managed source bucket (project grant with a condition, see below) |
 
 - **No Compute Engine default account:** the trigger would otherwise default to it, and it has the Editor role.
 - **No `roles/eventarc.eventReceiver`:** the Eventarc docs say it is not needed for direct Pub/Sub events.
 - **No `roles/iam.serviceAccountTokenCreator` for the Pub/Sub service agent:** the docs require it only for projects (or service agents) from before 8 April 2021.
+- **Google-managed source bucket:** with `storage_source`, the Cloud Functions API copies the zip into `gcf-v2-sources-<PROJECT_NUMBER>-<REGION>`, and the build reads it from there. That bucket is created on the first deployment, so the first apply failed with "Access to bucket gcf-v2-sources-... denied". The grant cannot sit on the bucket itself (it does not exist before the deployment), so `roles/storage.objectViewer` is granted at project level with an IAM condition limited to that exact bucket and its objects:
+
+  ```
+  resource.name == 'projects/_/buckets/<BUCKET>'
+  || resource.name.startsWith('projects/_/buckets/<BUCKET>/objects/')
+  ```
+
+  - The bucket name is built from the project number (`google_project` data source) and the region, so the condition is not a prefix over every `gcf-v2-sources-*` bucket.
+  - The trailing slash keeps it from matching a bucket named `<BUCKET>-other`.
+  - The `projects/_/buckets/...` format comes from the IAM resource attributes reference; Cloud Storage resource names use `_` instead of the project ID.
+  - Project-level conditions are allowed for Cloud Storage, and the docs give them as the option when a bucket does not have uniform bucket-level access. The docs do not say whether the managed bucket has it. If it does not, ACLs on that bucket can grant more access, but they do not remove what the condition grants.
+  - The Functions docs suggest a condition over the bucket name prefixes (`gcf-v2-sources-*`, `gcf-v2-uploads-*`, `run-sources-*`). Only `gcf-v2-sources` is granted: this deployment uses `storage_source`, and the failed build named only that bucket. The others are added only if a build error names them.
 - **Own image repository:** the build pushes to `quotes-functions`, a repository managed by Terraform, instead of the `gcf-artifacts` repository Cloud Build would create. It carries the lab label and is deleted on destroy.
 
 ### 6. Batch load (stage 5.1) shares the dataset

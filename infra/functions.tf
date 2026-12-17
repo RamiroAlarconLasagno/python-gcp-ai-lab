@@ -2,7 +2,7 @@
 # Cloud Run function (2nd gen) that writes quote.created events to BigQuery (stage 5.2).
 # Three accounts, each with the minimum it needs:
 #   quotes-fn-builder  builds the container (Cloud Build): logs, push to its repository,
-#                      read the source zip.
+#                      read the source zip (our bucket and the Google-managed copy).
 #   quotes-fn-runtime  runs the function: run BigQuery jobs, write only the events table.
 #   quotes-fn-trigger  identity of the Eventarc trigger: invoke only this function.
 # None of them is the Compute Engine default account (it has the Editor role).
@@ -82,6 +82,31 @@ resource "google_storage_bucket_iam_member" "fn_builder_source" {
   member = google_service_account.fn_builder.member
 }
 
+# The Cloud Functions API copies our zip into a Google-managed bucket,
+# gcf-v2-sources-<project number>-<region>, and the build reads it from there. That bucket
+# is created on the first deployment, so it cannot be granted on the bucket itself.
+# Project-level grant with a condition limited to that exact bucket and its objects
+# (the trailing slash keeps it from matching a bucket named "<bucket>-other").
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
+locals {
+  gcf_sources_bucket = "gcf-v2-sources-${data.google_project.current.number}-${var.region}"
+}
+
+resource "google_project_iam_member" "fn_builder_gcf_sources" {
+  project = var.project_id
+  role    = "roles/storage.objectViewer"
+  member  = google_service_account.fn_builder.member
+
+  condition {
+    title       = "gcf-v2-sources-bucket-only"
+    description = "Only the Google-managed source bucket of Cloud Run functions in this region."
+    expression  = "resource.name == 'projects/_/buckets/${local.gcf_sources_bucket}' || resource.name.startsWith('projects/_/buckets/${local.gcf_sources_bucket}/objects/')"
+  }
+}
+
 # Runtime account. BigQuery jobs only exist at project level; data access is per table.
 resource "google_project_iam_member" "fn_runtime_jobs" {
   project = var.project_id
@@ -143,6 +168,7 @@ resource "google_cloudfunctions2_function" "quote_events" {
     google_project_iam_member.fn_builder_logs,
     google_artifact_registry_repository_iam_member.fn_builder_push,
     google_storage_bucket_iam_member.fn_builder_source,
+    google_project_iam_member.fn_builder_gcf_sources,
   ]
 }
 
