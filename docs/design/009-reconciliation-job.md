@@ -136,7 +136,7 @@ Costs, from the official pricing pages (2026-12-18):
 | Pub/Sub | US$40 per TiB, with 10 GiB per month free. | Only missing events: free. |
 | Cloud SQL | Already running. Its cost does not change. | — |
 
-Expected plan: **`Plan: 14 to add, 0 to change, 0 to destroy.`**
+Expected plan: **`Plan: 13 to add, 0 to change, 0 to destroy.`**
 - API `cloudscheduler.googleapis.com`;
 - account `quotes-reconcile` and its 5 grants;
 - job `quotes-reconcile`;

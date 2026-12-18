@@ -42,7 +42,7 @@ terraform -chdir=infra plan -var "image=$image" -out $planFile
 | `Read-Host` | Pide el correo de alertas sin guardarlo en el repo. | Nada. |
 | `gcloud run services describe ...` | Lee la imagen desplegada. El Job nuevo se crea con ella; después el CD la actualiza. | Una línea `us-central1-docker.pkg.dev/.../api:<commit>`. |
 | `terraform validate` | Valida la configuración, sin llamar a Google. | `Success! The configuration is valid.` |
-| `terraform plan ... -out` | Compara con GCP y guarda el plan en `%TEMP%`. | **`Plan: 14 to add, 0 to change, 0 to destroy.`**, con los recursos de la tabla de [5.4.md](5.4.md) y el output `reconcile_job`. |
+| `terraform plan ... -out` | Compara con GCP y guarda el plan en `%TEMP%`. | **`Plan: 13 to add, 0 to change, 0 to destroy.`**, con los recursos de la tabla de [5.4.md](5.4.md) y el output `reconcile_job`. |
 
 **Si el plan muestra cualquier otra cosa:** no aplicar. Borrar el plan y pegar la salida.
 
@@ -55,7 +55,7 @@ terraform -chdir=infra output -raw reconcile_job
 
 | Comando | Qué hace | Esperado |
 |---|---|---|
-| `terraform apply $planFile` | Aplica exactamente el plan guardado. Crea las 2 cuentas y sus permisos, el Job, el job de Scheduler y los permisos del deployer. | `Apply complete! Resources: 14 added, 0 changed, 0 destroyed.` |
+| `terraform apply $planFile` | Aplica exactamente el plan guardado. Crea las 2 cuentas y sus permisos, el Job, el job de Scheduler y los permisos del deployer. | `Apply complete! Resources: 13 added, 0 changed, 0 destroyed.` |
 | `Remove-Item $planFile` | Borra el plan, que guarda las variables (también el correo) en texto plano. | Nada. |
 | `Remove-Item Env:...` | Borra el correo de la sesión. | Nada. |
 | `terraform output -raw reconcile_job` | Confirma el nombre del Job. | `quotes-reconcile` |
