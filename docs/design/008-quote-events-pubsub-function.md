@@ -1,7 +1,7 @@
 <!-- docs/design/008-quote-events-pubsub-function.md -->
 # ND-008: quote.created events with Pub/Sub, a Cloud Run function and BigQuery
 
-- **Status:** proposed
+- **Status:** accepted (verified in GCP on 2026-12-17 and 2026-12-18)
 - **Date:** 2026-12-17
 - **Authoring:** AI-assisted draft. Ramiro reviews and rewrites it.
 - **Numbering:** ND-006 and ND-007 are reserved for stages 4.5 and 5.3 in the plan, so this note is ND-008.
@@ -93,6 +93,20 @@ Each account has only what it needs:
 - **Dataset:** `quotes_lab` in the `US` multi-region, with two tables, `batch_quotes` and `quote_events`, both created by Terraform.
 - **Script:** `scripts/batch_quotes.py` generates a reproducible CSV (with one known defect every 25 rows), validates it against the real quoting function, and loads it with `WRITE_TRUNCATE`, so the load can be repeated.
 - **Check:** it compares count and average total per zone and mode with values computed locally from the same file.
+
+## Verification in GCP
+
+- **Duplicate event:**
+  - The same `quote_id` was published twice and produced one row.
+  - Logs: `quote event stored`, then `quote event duplicate ignored`.
+- **Failure and retry:**
+  - Setup: write access was removed from the function's account. A read-only check had first confirmed it was the only write path at table, dataset, project and organization level.
+  - Failure: 10 deliveries failed with HTTP 500.
+  - Recovery: Terraform detected the drift and restored only that binding. The next retry wrote the row with no republish or redeploy, about 8 minutes after the first attempt. The result was one row.
+  - Limits: exception texts are truncated in the logs. Nothing shows behavior beyond the 24-hour retention; stage 5.4 covers that.
+- **Lesson: deploying infrastructure is not deploying code.**
+  - The apply set `QUOTE_EVENTS_TOPIC` on the API. The revision it created still ran the previously deployed image, which had no publishing code.
+  - Events started only after the code was merged to `main` and CD deployed it.
 
 ## Consequences and limitations
 
