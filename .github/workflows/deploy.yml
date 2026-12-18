@@ -65,7 +65,7 @@ jobs:
       # cambiaron las políticas); se corre a mano.
       - name: Actualizar la imagen de los Jobs
         run: |
-          for job in quotes-migrate quotes-ingest; do
+          for job in quotes-migrate quotes-ingest quotes-reconcile; do
             gcloud run jobs update "$job" --image "$IMAGE" --region "$REGION" --quiet
           done
 

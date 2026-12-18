@@ -26,8 +26,9 @@ Status values: **pending**, **local** (works on this machine), **blocked**, **ve
 | 4.1 | JSON logs for Cloud Logging (`request_id`, latency, Gemini tokens), 5xx log-based metric and email alert | verified in GCP; alert configured, not fired | [docs/etapas/4.1.md](docs/etapas/4.1.md) |
 | 4.2 | CI on GitHub Actions: ruff, mypy, pytest with PostgreSQL + pgvector, gitleaks, docker build; `main` protected by a ruleset | verified on GitHub; broken PR blocked by the ruleset | [docs/etapas/4.2.md](docs/etapas/4.2.md) |
 | 4.3 | CD to Cloud Run with Workload Identity Federation (no JSON keys) | verified in GCP; merge to `main` deployed automatically | [docs/etapas/4.3.md](docs/etapas/4.3.md) |
-| 5.1 | BigQuery batch load: synthetic CSV, validation with rejected rows, load and known-result queries | deployed in GCP; results to be recorded | [docs/etapas/5.1.md](docs/etapas/5.1.md) |
+| 5.1 | BigQuery batch load: synthetic CSV, validation with rejected rows, load and known-result queries | verified in GCP; query matches local values, dry run 33,170 bytes | [docs/etapas/5.1.md](docs/etapas/5.1.md) |
 | 5.2 | `quote.created` on Pub/Sub, Cloud Run function (2nd gen) writing to BigQuery idempotently | verified in GCP; duplicate event and failure with retry | [docs/etapas/5.2.md](docs/etapas/5.2.md) |
+| 5.4 | Daily reconciliation: Cloud Run job started by Cloud Scheduler republishes events missing in BigQuery | local; not applied | [docs/etapas/5.4.md](docs/etapas/5.4.md) |
 | 4.4, 4.5 | Rollback, full Terraform | pending | |
 
 Design notes: [docs/design/](docs/design/).

@@ -60,10 +60,22 @@ Fuente: páginas oficiales de precios consultadas el 2026-12-17: BigQuery, Pub/S
 | Compilaciones de Cloud Build (una por cada cambio del código de la función) | No | 2.500 minutos gratis por mes en `e2-standard-2` (promoción, "subject to change"); después, US$0,006 por minuto. | Unos minutos por despliegue: gratis. |
 | Repositorio `quotes-functions` (imágenes de la función) | Sí, por GB almacenado | 0,5 GiB-mes gratis por cuenta de facturación; después, US$0,000136986 por GiB-hora (≈ US$0,10 por GiB-mes). | Cada compilación agrega una imagen; se borra con `destroy`. |
 | Bucket `python-gcp-ai-lab-function-sources` (zip del código) | Sí, por GB almacenado | Standard en us-central1: US$0,000027397 por GiB-hora (≈ US$0,02 por GiB-mes). Nivel Always Free: **no verificado** (la parte leída no era textual). | Unos KB por versión del código. |
-| Buckets `gcf-v2-sources-*` y `gcf-v2-uploads-*` | Sí, por GB almacenado | Igual que el bucket anterior. | La documentación los describe para `gcloud functions deploy`. Con el código en un bucket propio puede que no se creen: revisar con el inventario después del apply. |
+| Buckets `gcf-v2-sources-*` y `gcf-v2-uploads-*` | Sí, por GB almacenado | Igual que el bucket anterior. | `gcf-v2-sources-<número>-us-central1` se crea en el primer despliegue aunque el código esté en un bucket propio (lo mostró el incidente de 5.2). Terraform no lo gestiona. |
 | Cuentas de servicio y permisos | No | IAM no tiene costo. | — |
 
 **Total esperado:** centavos, dentro de los niveles gratuitos, mientras el tráfico sea el del lab. Lo único que crece solo es el almacenamiento de imágenes de la función (una por compilación).
+
+## B5: reconciliación diaria (etapa 5.4)
+
+Fuente: páginas oficiales de precios de Cloud Scheduler y Cloud Run, consultadas el 2026-12-18. Las cifras son textuales.
+
+| Recurso | Cobra sin tráfico | Precio y nivel gratuito | Con el uso del lab |
+|---|---|---|---|
+| Job de Cloud Scheduler `quotes-reconcile-daily` | Sí: se cobra por job existente, aunque esté pausado ("A paused job is counted as a job") | US$0,10 por job cada 31 días. Las ejecuciones no se cobran. Cada cuenta de facturación tiene 3 jobs gratis por mes ("measured at the account level not the project level"). | 1 job: gratis, salvo que la cuenta de facturación ya tenga otros 3. |
+| Cloud Run job `quotes-reconcile` | No (solo mientras se ejecuta) | Facturación por instancia, con un mínimo de 1 minuto. Nivel gratuito de jobs: 240.000 vCPU-segundos y 450.000 GiB-segundos por mes y por cuenta de facturación. Después, US$0,000018 por vCPU-segundo y US$0,000002 por GiB-segundo (us-central1). | Una ejecución por día de alrededor de 1 minuto: unos 60 vCPU-s y 30 GiB-s por día. Gratis. |
+| Consulta diaria de BigQuery | No | Mínimo de 10 MB por consulta, dentro del primer TiB gratis por mes (ver la sección anterior). | Unos 300 MB por mes: gratis. |
+| Republicaciones en Pub/Sub | No | Ver la sección anterior. | Solo los eventos faltantes: gratis. |
+| Cuentas `quotes-reconcile` y `quotes-scheduler` | No | IAM no tiene costo. | — |
 
 ## Cómo se retira (bloque B6)
 
@@ -81,6 +93,7 @@ Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
    - Imágenes en Artifact Registry: se borran con el repositorio en el paso 2. Si el repo no se borró por tener imágenes: `gcloud artifacts repositories delete quotes --location us-central1`.
    - Backups de Cloud SQL: los automáticos están desactivados; comprobar con el inventario que no queda ninguno manual.
    - Repos `gcf-artifacts` que crea Cloud Functions (si alguna etapa la usó): `gcloud artifacts repositories list` y borrarlos. La función de 5.2 usa el repositorio `quotes-functions`, que Terraform borra en el paso 2.
+   - Etapa 5.4: Terraform borra el Job `quotes-reconcile`, el job de Cloud Scheduler y las cuentas `quotes-reconcile` y `quotes-scheduler`.
    - Etapa 5.2: Terraform borra la función, el disparador de Eventarc (y con él la suscripción que creó), el tópico, el dataset con sus tablas (`delete_contents_on_destroy`), el bucket de fuentes (`force_destroy`), el repositorio `quotes-functions` y las tres cuentas de la función. Si el inventario muestra buckets `gcf-v2-sources-*`, `gcf-v2-uploads-*` o `gcf-sources-*`, no los gestiona Terraform: borrarlos a mano después de revisarlos.
    - Etapa 5.1: borrar la carpeta local `data/batch/`.
    - La credencial de Docker para Artifact Registry (local, no cobra): quitar `us-central1-docker.pkg.dev` de `credHelpers` en `%USERPROFILE%\.docker\config.json`.

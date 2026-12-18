@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     # Tópico de Pub/Sub para «quote.created» (projects/<id>/topics/<nombre>). Vacío: no se publica.
     quote_events_topic: str = ""
+    # Tabla de BigQuery con los eventos (<proyecto>.<dataset>.<tabla>); la usa la reconciliación (5.4).
+    quote_events_table: str = ""
 
     database_url: str = ""
     db_user: str = ""

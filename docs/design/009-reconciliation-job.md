@@ -1,7 +1,7 @@
 <!-- docs/design/009-reconciliation-job.md -->
 # ND-009: Daily reconciliation between Cloud SQL and BigQuery (stage 5.4)
 
-- **Status:** proposed (design only, not implemented)
+- **Status:** accepted (a to e approved by Ramiro on 2026-12-18); implemented, not yet applied
 - **Date:** 2026-12-18
 - **Related:** ND-008 (quote events)
 
@@ -22,7 +22,7 @@ Cloud SQL is the source of truth. A daily job finds quotes that never reached Bi
 - It republishes only the missing ids on the same topic.
 - Everything is managed in Terraform.
 
-## Proposed design
+## Design
 
 ### Flow
 
@@ -103,19 +103,26 @@ From the Cloud Run docs page "Execute jobs on a schedule" and the Cloud Schedule
   `gcloud run jobs execute quotes-reconcile --args=...,--dry-run`
   The person running it needs `run.jobs.runWithOverrides`, which an Owner has.
 
-### f. Test (needs Ramiro's authorization)
+### f. Test
 
-1. **Pick an old row.** Choose one quote created more than 1 hour ago that exists in both stores. Record its `quote_id`.
-2. **Delete it from BigQuery** (authorized by Ramiro):
-   `DELETE FROM quotes_lab.quote_events WHERE quote_id = '<id>'`
-   - Confirm `row_count = 0`.
-   - Restriction: the delete cannot happen within roughly 30 minutes of the row's insertion, because of the streaming buffer. Not relevant here: MERGE is DML, not streaming. To be confirmed during implementation.
-3. **Report only.** Run the job manually with `--dry-run`. Expected: `missing_count = 1` and `quote event missing` with that id. Nothing is published.
-4. **Real run.** Run the job manually without the flag. Expected:
-   - in the job: `republished = 1` and exit code 0;
-   - in the function: `quote event stored` for that id.
-5. **Check.** `row_count = 1` for that id.
-6. **Idempotence.** Run the job again. Expected: `missing_count = 0`.
+**Main test: real gaps, no deleted data.** Cloud SQL already holds real quotes with no event in BigQuery:
+- the smoke test of the deploy on 2026-12-16;
+- the first quote of block 2 on 2026-12-17.
+
+Both were created before the API published events, so the first run must find them.
+
+1. **Dry run.** Expected: `missing_count >= 1`, with one `quote event missing` line per id.
+2. **Real run.** Expected: `republished` equal to `missing_count`, and `quote event stored` in the function logs for each id.
+3. **Check.** Each id appears exactly once in `quote_events`.
+4. **Second run.** Expected: `missing_count = 0`.
+
+**Optional test (needs Ramiro's authorization):** delete one row from `quote_events` and check that the job brings it back once. The row must belong to a `quote_id` that **exists in Cloud SQL**:
+- The events published by hand in the duplicate and failure tests use invented ids that are not in Cloud SQL.
+- The reconciliation only looks for Cloud SQL ids missing from BigQuery, never the reverse.
+- So those rows are never reconciled, and deleting one would prove nothing.
+- For the same reason, those test rows stay in BigQuery as extra rows. The job does not report them, since it does not look for rows that exist only in BigQuery.
+
+**Window caveat:** the 7-day window starts at execution time. If the test runs after 2026-12-23, the quote from 2026-12-16 is outside it. Override the window for that manual run (`--window-days 30`).
 
 ### g. Costs and expected Terraform plan
 
@@ -158,8 +165,20 @@ Changes outside Terraform:
 4. **Scheduler `PERMISSION_DENIED` (403).** Usually `run.invoker` is missing on the job, or Terraform is not allowed to attach `quotes-scheduler`. An Owner creating the account gets actAs automatically.
 5. **Cloud SQL connection refused:** the job definition is missing `cloudsql.client` or the Cloud SQL volume. Copy it from the existing jobs.
 
-## Open decision
+## Implementation notes
 
-- **`google-cloud-bigquery` in the runtime image.** It is currently a dev dependency (used only by `scripts/batch_quotes.py`). The job needs it at runtime, which makes the API image bigger.
-  - **Recommendation:** move it to the main dependencies.
-  - **Alternative:** call the BigQuery REST API with `google-auth`. This avoids the dependency but means hand-written request code.
+- **Code:**
+  - `scripts/reconcile.py` holds the window, the set difference, the BigQuery query with parameters, the republish loop, the summary and the exit code.
+  - `app/db.py` gains `quote_ids_created_between` and `get_quotes`.
+  - `app/events.py` gains `publish_event`, which raises on failure. The API's `publish_quote_created` wraps it and never raises; the job counts the failures.
+- **Dependency:** `google-cloud-bigquery` moves from the dev group to the main dependencies (approved by Ramiro). It is now part of the API image.
+- **Terraform:** `infra/reconcile.tf`. The job's arguments carry the window, the minimum age and the limit, so changing them is a Terraform change.
+- **Scheduler labels:** Cloud Scheduler jobs have no labels; the Terraform resource has no `labels` argument. The job is identified by name in the inventory.
+- **Scheduler retries:** `retry_config` is not set. The scheduler only sees whether the `jobs/JOB:run` call started an execution, not how the job ended. A failed run is repaired by the next daily run.
+- **CD:** `deploy.yml` adds `quotes-reconcile` to the loop that updates job images.
+- **Deployment order (lesson from PR #4):**
+  1. Apply Terraform first. The job is created with the image passed in `-var image`, which is the currently deployed one: it does not contain `scripts/reconcile.py` yet.
+  2. Merge the PR to `main`. CD then updates the job's image. CD would fail if the job did not exist yet.
+  3. Test.
+
+  A scheduled run between steps 1 and 2 fails with "No module named scripts.reconcile". That is harmless, and the next run repairs it.

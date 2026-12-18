@@ -85,6 +85,10 @@ section "Eventarc: disparadores (el de la función crea su propia suscripción)"
 api_on eventarc.googleapis.com && run gcloud eventarc triggers list --project "$PROJECT" \
   --location "$REGION" --format="table(name.basename(),transport.pubsub.topic.basename(),labels.lab)"
 
+section "Cloud Scheduler: jobs (sin etiquetas: el recurso no las admite)"
+api_on cloudscheduler.googleapis.com && run gcloud scheduler jobs list --project "$PROJECT" \
+  --location "$REGION" --format="table(name.basename(),schedule,timeZone,state)"
+
 section "BigQuery: datasets"
 api_on bigquery.googleapis.com && { bq ls --project_id "$PROJECT" 2>&1 || echo "(no se pudo listar)"; }
 

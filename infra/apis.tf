@@ -9,6 +9,7 @@ locals {
     "bigquery.googleapis.com",       # stage 5.1 and 5.2
     "cloudbuild.googleapis.com",     # builds the function container
     "cloudfunctions.googleapis.com", # Cloud Run functions (2nd gen) API
+    "cloudscheduler.googleapis.com", # daily reconciliation job (stage 5.4)
     "eventarc.googleapis.com",       # Pub/Sub trigger of the function
     "iam.googleapis.com",
     "iamcredentials.googleapis.com", # short-lived tokens for the deploy account (WIF)
