@@ -10,8 +10,8 @@ Lo corre Ramiro, en PowerShell, desde la raíz del repo, con Avast activo y con 
 | 1. Carga por lotes (`check` y `--dry_run`) | **Imprescindible para 5.1** | Es literalmente el criterio: la consulta coincide con lo calculado en local y el dry run informa los bytes. |
 | 2. De punta a punta: el `quote_id` en BigQuery | **Imprescindible para 5.2** | Muestra que una cotización real llega una vez a BigQuery. |
 | 2. Log `quote event published` de la API | Opcional | Confirma de dónde vino el evento. |
-| 3. Duplicado: `rows = 1` | **Imprescindible para 5.2** | Es el criterio: una sola fila aunque el evento se repita. |
-| 3. Logs `stored` y `duplicate ignored` | Opcional (recomendado) | Muestra que la segunda entrega llegó y la MERGE la ignoró; sin esto, `rows = 1` no distingue entre «ignorado» y «nunca llegó». |
+| 3. Duplicado: `row_count = 1` | **Imprescindible para 5.2** | Es el criterio: una sola fila aunque el evento se repita. |
+| 3. Logs `stored` y `duplicate ignored` | Opcional (recomendado) | Muestra que la segunda entrega llegó y la MERGE la ignoró; sin esto, `row_count = 1` no distingue entre «ignorado» y «nunca llegó». |
 | 4. Suscripción de Eventarc | Opcional | Preparación de la prueba de fallo; resuelve la duda de 24 h o 7 días de retención. |
 
 La prueba de fallo con reintento (quitar permisos) **no está acá**: va aparte y necesita la autorización de Ramiro.
@@ -108,7 +108,7 @@ Esperado: una entrada `INFO` con `quote_id` y `message_id`. Si en cambio aparece
 $dupId = [guid]::NewGuid().ToString()
 uv run python -m scripts.publish_quote_event --topic $topic --quote-id $dupId --times 2
 Start-Sleep -Seconds 60
-bq query --use_legacy_sql=false "SELECT COUNT(*) AS rows FROM ``$eventsTable`` WHERE quote_id = '$dupId'"
+bq query --use_legacy_sql=false "SELECT COUNT(*) AS row_count FROM ``$eventsTable`` WHERE quote_id = '$dupId'"
 $dupId
 ```
 
@@ -117,7 +117,7 @@ $dupId
 | `$dupId = [guid]::NewGuid()...` | Genera un UUID nuevo para esta prueba. | Ninguno | Nada. |
 | `scripts.publish_quote_event --times 2` | Publica dos veces el mismo `quote.created` (cotización conocida, mismo `quote_id`) con `google-cloud-pubsub` y ADC. El JSON lo arma el script. | Dos mensajes de unos cientos de bytes (se factura 1 KB por solicitud), dentro de los 10 GiB gratis. Dos ejecuciones de la función y dos MERGE de 10 MB mínimo: gratis. | `quote_id <dupId>` y dos líneas `publicación N: message_id ...` con ids distintos. |
 | `Start-Sleep -Seconds 60` | Da tiempo a las dos entregas: la función procesa de a una. | Ninguno | Nada. |
-| `bq query ... COUNT(*)` | Cuenta las filas de ese `quote_id`. | Mínimo de 10 MB, dentro del TiB gratis. | **`rows = 1`**. |
+| `bq query ... COUNT(*)` | Cuenta las filas de ese `quote_id`. | Mínimo de 10 MB, dentro del TiB gratis. | **`row_count = 1`**. (No usar `rows` como alias: `ROWS` es palabra reservada en BigQuery.) |
 | `$dupId` | Muestra el id para el filtro de logs. | Ninguno | El UUID. |
 
 **Logs de la función** (opcional, recomendado). Explorador de registros, proyecto `python-gcp-ai-lab`; reemplazar `<ID>` por `$dupId`:
@@ -132,7 +132,7 @@ Esperado, en orden de tiempo:
 1. `quote event stored` (INFO).
 2. `quote event duplicate ignored` (INFO), con el mismo `quote_id` y otro `event_id`.
 
-Si aparecen tres o más entregas, también está bien: el plazo de confirmación de 10 s puede causar entregas repetidas (ND-008) y todas después de la primera deben decir `duplicate ignored`. Si alguna dice `quote event write failed` o `discarded`, pegarla.
+Si aparecen tres o más entregas, también está bien: Pub/Sub entrega al menos una vez, y todas después de la primera deben decir `duplicate ignored`. Si alguna dice `quote event write failed` o `discarded`, pegarla.
 
 El filtro va en la consola y no en `gcloud logging read` porque PowerShell 5.1 rompe las comillas dobles al pasarlas a `gcloud`.
 
@@ -157,8 +157,8 @@ gcloud pubsub subscriptions describe $sub --format="yaml(ackDeadlineSeconds,mess
 | `gcloud pubsub subscriptions describe ...` | Muestra la retención, el plazo de confirmación y la política de reintentos. | Ninguno | Ver abajo. |
 
 **Qué mirar en la suscripción:**
-- `ackDeadlineSeconds`: la documentación de Eventarc dice 10.
-- `messageRetentionDuration`: `86400s` (24 h, página de Eventarc) o `604800s` (7 días, página de reintentos). Es la ventana real de reintentos: **anotar el valor**, porque resuelve la contradicción de ND-008.
+- `ackDeadlineSeconds`: la documentación de Eventarc dice 10 (observado: 600).
+- `messageRetentionDuration`: `86400s` (24 h, página de Eventarc) o `604800s` (7 días, página de reintentos). Es la ventana real de reintentos (observado: `86400s`, 24 h).
 - `retryPolicy`: se espera un retroceso exponencial con `minimumBackoff: 10s` y `maximumBackoff: 600s`.
 - `deadLetterPolicy`: se espera que no aparezca (sin cola de mensajes muertos).
 - `expirationPolicy`: anotar lo que muestre.
