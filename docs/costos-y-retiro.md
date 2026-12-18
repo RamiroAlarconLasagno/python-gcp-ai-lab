@@ -79,30 +79,14 @@ Fuente: páginas oficiales de precios de Cloud Scheduler y Cloud Run, consultada
 
 ## Cómo se retira (bloque B6)
 
-Pasos en orden. Ejecutar desde la raíz del repo, en PowerShell o Git Bash.
+El guion completo, paso a paso, está en [etapas/b6-retiro.md](etapas/b6-retiro.md):
+- inventario de «antes»;
+- `terraform destroy` de `infra/` con plan guardado y revisado (76 recursos contados en el código);
+- buckets `gcf-*` que Terraform no gestiona;
+- destrucción del bootstrap;
+- inventario de «después»;
+- facturación;
+- revocación opcional de credenciales;
+- la alternativa de cerrar el proyecto completo.
 
-1. **Inventario inicial**, para comparar después: `bash scripts/inventario.sh > inventario-antes.txt`
-2. **Destruir la infraestructura** (Cloud Run, Cloud SQL, secreto, cuenta de servicio, IAM, Artifact Registry y el bucket de resultados de Gen AI Evaluation, que se borra con su contenido por `force_destroy`). Necesita una imagen cualquiera en la variable, porque es obligatoria:
-   Antes, en GitHub, dejar vacía la variable `DEPLOY_ENABLED` (Settings → Secrets and variables → Actions → Variables): así un push a `main` no intenta desplegar en una infraestructura que ya no existe.
-   ```
-   terraform -chdir=infra destroy -var "image=unused" -var "alert_email=unused@example.com"
-   ```
-   La variable `alert_email` es obligatoria, pero `destroy` no usa su valor: por eso va una dirección de ejemplo y no la real. Con Terraform se borran también el pool y el proveedor de WIF, la service account de despliegue, la métrica, la alerta y el canal de correo. Un pool borrado se puede recuperar durante 30 días, y mientras tanto su ID no se puede reutilizar; por eso el ID del pool lleva un sufijo (`wif_pool_suffix`).
-   Revisar que el plan diga `0 to add, 0 to change, N to destroy` y confirmar con `yes`. Cloud SQL tarda unos minutos.
-3. **Lo que Terraform no gestiona:**
-   - Imágenes en Artifact Registry: se borran con el repositorio en el paso 2. Si el repo no se borró por tener imágenes: `gcloud artifacts repositories delete quotes --location us-central1`.
-   - Backups de Cloud SQL: los automáticos están desactivados; comprobar con el inventario que no queda ninguno manual.
-   - Repos `gcf-artifacts` que crea Cloud Functions (si alguna etapa la usó): `gcloud artifacts repositories list` y borrarlos. La función de 5.2 usa el repositorio `quotes-functions`, que Terraform borra en el paso 2.
-   - Etapa 5.4: Terraform borra el Job `quotes-reconcile`, el job de Cloud Scheduler y las cuentas `quotes-reconcile` y `quotes-scheduler`.
-   - Etapa 5.2: Terraform borra la función, el disparador de Eventarc (y con él la suscripción que creó), el tópico, el dataset con sus tablas (`delete_contents_on_destroy`), el bucket de fuentes (`force_destroy`), el repositorio `quotes-functions` y las tres cuentas de la función. Si el inventario muestra buckets `gcf-v2-sources-*`, `gcf-v2-uploads-*` o `gcf-sources-*`, no los gestiona Terraform: borrarlos a mano después de revisarlos.
-   - Etapa 5.1: borrar la carpeta local `data/batch/`.
-   - La credencial de Docker para Artifact Registry (local, no cobra): quitar `us-central1-docker.pkg.dev` de `credHelpers` en `%USERPROFILE%\.docker\config.json`.
-4. **Destruir el bucket del estado** (al final, porque guarda el estado del paso 2):
-   ```
-   terraform -chdir=infra/bootstrap destroy
-   ```
-   `force_destroy = true` borra también las versiones viejas del estado.
-5. **Inventario final**: `bash scripts/inventario.sh` no debe listar instancias de Cloud SQL, servicios ni jobs de Cloud Run, funciones, tópicos de Pub/Sub, disparadores de Eventarc, datasets de BigQuery, buckets, repos de Artifact Registry ni secretos del laboratorio.
-6. Al día siguiente, revisar en Facturación → Informes que el costo diario de Cloud SQL bajó a cero.
-
-Nota: un nombre de instancia de Cloud SQL borrada no se puede reutilizar durante un tiempo; por eso el nombre lleva un sufijo aleatorio (`random_id`) y un `apply` posterior crea otro nombre.
+Nota: un nombre de instancia de Cloud SQL borrada no se puede reutilizar durante un tiempo; por eso el nombre lleva un sufijo aleatorio (`random_id`) y un `apply` posterior crea otro nombre. Lo mismo pasa con el pool de Workload Identity (30 días).
