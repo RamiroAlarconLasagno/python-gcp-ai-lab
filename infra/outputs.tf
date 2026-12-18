@@ -50,6 +50,11 @@ output "quote_events_table" {
   value       = "${var.project_id}.${google_bigquery_dataset.quotes_lab.dataset_id}.${google_bigquery_table.quote_events.table_id}"
 }
 
+output "reconcile_job" {
+  description = "Cloud Run job that republishes missing quote.created events (stage 5.4)."
+  value       = google_cloud_run_v2_job.reconcile.name
+}
+
 output "quote_events_topic" {
   description = "Pub/Sub topic for quote.created events."
   value       = google_pubsub_topic.quote_events.id

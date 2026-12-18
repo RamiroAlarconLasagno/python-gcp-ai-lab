@@ -1,7 +1,7 @@
 <!-- docs/design/008-quote-events-pubsub-function.md -->
 # ND-008: quote.created events with Pub/Sub, a Cloud Run function and BigQuery
 
-- **Status:** proposed
+- **Status:** accepted (verified in GCP on 2026-12-17 and 2026-12-18)
 - **Date:** 2026-12-17
 - **Authoring:** AI-assisted draft. Ramiro reviews and rewrites it.
 - **Numbering:** ND-006 and ND-007 are reserved for stages 4.5 and 5.3 in the plan, so this note is ND-008.
@@ -94,10 +94,26 @@ Each account has only what it needs:
 - **Script:** `scripts/batch_quotes.py` generates a reproducible CSV (with one known defect every 25 rows), validates it against the real quoting function, and loads it with `WRITE_TRUNCATE`, so the load can be repeated.
 - **Check:** it compares count and average total per zone and mode with values computed locally from the same file.
 
+## Verification in GCP
+
+- **Duplicate event:**
+  - The same `quote_id` was published twice and produced one row.
+  - Logs: `quote event stored`, then `quote event duplicate ignored`.
+- **Failure and retry:**
+  - Setup: write access was removed from the function's account. A read-only check had first confirmed it was the only write path at table, dataset, project and organization level.
+  - Failure: 10 deliveries failed with HTTP 500.
+  - Recovery: Terraform detected the drift and restored only that binding. The next retry wrote the row with no republish or redeploy, about 8 minutes after the first attempt. The result was one row.
+  - Limits: exception texts are truncated in the logs. Nothing shows behavior beyond the 24-hour retention; stage 5.4 covers that.
+- **Lesson: deploying infrastructure is not deploying code.**
+  - The apply set `QUOTE_EVENTS_TOPIC` on the API. The revision it created still ran the previously deployed image, which had no publishing code.
+  - Events started only after the code was merged to `main` and CD deployed it.
+
 ## Consequences and limitations
 
 - **Possible event loss** between the commit and the publish (see 1). It is visible in the logs, and nothing re-publishes the event.
 - **One event at a time** in the consumer (see 4).
-- **Ack deadline:** the subscription Eventarc creates has a 10-second ack deadline by default, and the docs warn that this can cause duplicate deliveries for slower handlers. A MERGE usually takes a few seconds. Duplicates are harmless here (idempotent), so the default is kept.
-- **Retry window:** the retries page says up to 7 days; the Eventarc page says the subscription retains messages for 24 hours by default. To be checked on the real subscription after the apply.
+- **Subscription created by Eventarc (observed on 2026-12-17):** `ackDeadlineSeconds: 600`, `messageRetentionDuration: 86400s`, `retryPolicy` with `minimumBackoff: 10s` and `maximumBackoff: 600s`, `expirationPolicy: {}` and no `deadLetterPolicy`. The docs mentioned a 10-second ack deadline; the real one is 600 seconds, well above the function timeout (60 s), so a slow MERGE does not cause duplicate deliveries. Duplicates can still happen (Pub/Sub delivers at least once) and are harmless.
+- **Retry window: 24 hours.** The retention is 86,400 s; the 7 days of the retries page do not apply to this subscription.
+- **Events lost after 24 hours of failures, without notice.** With no dead-letter topic, an event that keeps failing for more than 24 hours is dropped by Pub/Sub. The only trace is the `quote event write failed, will retry` errors in the logs. Stage 5.4 (reconciliation between Cloud SQL and BigQuery) covers this case.
+- **Rejected alternative: a dead-letter topic.** It would keep failed events after N attempts, but it adds a topic, a subscription, IAM for the Pub/Sub service agent and a process to replay them. Not worth it for the lab, given the reconciliation of 5.4.
 - **Cost:** each MERGE bills at least 10 MB of processed data. The first TiB per month is free, which covers about 100,000 events. Details in `docs/costos-y-retiro.md`.

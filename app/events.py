@@ -55,24 +55,30 @@ def get_publisher() -> pubsub_v1.PublisherAsyncClient:
     return pubsub_v1.PublisherAsyncClient()
 
 
+async def publish_event(record: QuoteRecord) -> str:
+    """Publica «quote.created» en QUOTE_EVENTS_TOPIC, espera la confirmación y devuelve el message_id.
+
+    Lanza si falla o si tarda más de PUBLISH_TIMEOUT_SECONDS. La usan la API y la reconciliación.
+    """
+    async with asyncio.timeout(PUBLISH_TIMEOUT_SECONDS):
+        response = await get_publisher().publish(
+            topic=get_settings().quote_events_topic,
+            messages=[encode_event(build_quote_created(record))],
+        )
+    return str(response.message_ids[0])
+
+
 async def publish_quote_created(record: QuoteRecord) -> None:
-    """Publica «quote.created» y espera la confirmación; nunca lanza.
+    """Publica «quote.created» desde la API; nunca lanza.
 
     Sin QUOTE_EVENTS_TOPIC (local, tests, CI) no publica nada.
     """
-    topic = get_settings().quote_events_topic
-    if not topic:
+    if not get_settings().quote_events_topic:
         return
     quote_id = str(record.id)
     try:
-        async with asyncio.timeout(PUBLISH_TIMEOUT_SECONDS):
-            response = await get_publisher().publish(
-                topic=topic, messages=[encode_event(build_quote_created(record))]
-            )
+        message_id = await publish_event(record)
     except Exception:
         logger.exception("quote event not published", extra={"quote_id": quote_id})
         return
-    logger.info(
-        "quote event published",
-        extra={"quote_id": quote_id, "message_id": response.message_ids[0]},
-    )
+    logger.info("quote event published", extra={"quote_id": quote_id, "message_id": message_id})

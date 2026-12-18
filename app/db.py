@@ -143,6 +143,26 @@ async def get_quote(quote_id: uuid.UUID) -> QuoteRecord | None:
         return await session.get(QuoteRecord, quote_id)
 
 
+async def quote_ids_created_between(start: datetime, end: datetime) -> list[uuid.UUID]:
+    """Ids de las cotizaciones creadas en [start, end), de la más vieja a la más nueva."""
+    query = (
+        select(QuoteRecord.id)
+        .where(QuoteRecord.created_at >= start, QuoteRecord.created_at < end)
+        .order_by(QuoteRecord.created_at)
+    )
+    async with _session() as session:
+        return list(await session.scalars(query))
+
+
+async def get_quotes(ids: list[uuid.UUID]) -> list[QuoteRecord]:
+    """Cotizaciones con esos ids, de la más vieja a la más nueva (las que no existen se omiten)."""
+    if not ids:
+        return []
+    query = select(QuoteRecord).where(QuoteRecord.id.in_(ids)).order_by(QuoteRecord.created_at)
+    async with _session() as session:
+        return list(await session.scalars(query))
+
+
 async def search_chunks(vector: list[float], *, limit: int) -> list[RetrievedChunk]:
     """Devuelve los fragmentos más parecidos al vector, del más al menos similar."""
     distance = PolicyChunk.embedding.cosine_distance(vector)
