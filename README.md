@@ -80,7 +80,10 @@ Start the stack with `docker compose up --build` and open <http://localhost:8000
   - The same shipment as urgent costs 19200.00 ARS, 2 days.
   - A package over 30 billable kg returns 422 `business_rule`.
 - **`GET /quotes/{id}`** returns the stored quote with its 48-hour expiry.
-- **`/ask` and `/agent` need Google credentials.** In docker compose they return 500 (`DefaultCredentialsError`), because the container has no Application Default Credentials. This is a known limitation of the local setup; use Cloud Run for these endpoints.
+- **`/ask` and `/agent` need Google credentials, and the compose container has no Application Default Credentials:**
+  - **Observed:** `/ask` returned 500 (`DefaultCredentialsError`).
+  - **Expected, not tested:** `/agent` fails the same way, for the same reason.
+  - This is a known limitation of the local setup; use Cloud Run for these endpoints.
 
 ### On Cloud Run (private service)
 
@@ -200,7 +203,7 @@ In PowerShell use `curl.exe`: plain `curl` is an alias of `Invoke-WebRequest`. L
 
 ### Assistant and agent
 
-Both endpoints call Gemini on Vertex AI (location `global`) with Application Default Credentials (`gcloud auth application-default login`). The compose container has no ADC, so there they return 500 `DefaultCredentialsError` (see [Try it](#try-it)); in the manual checks they were exercised on Cloud Run. Index the policies first; this only re-embeds documents whose content changed:
+Both endpoints call Gemini on Vertex AI (location `global`) with Application Default Credentials (`gcloud auth application-default login`). The compose container has no ADC: there `/ask` returned 500 `DefaultCredentialsError`, and `/agent` is expected to fail the same way (not tested; see [Try it](#try-it)). In the manual checks both were exercised on Cloud Run. Index the policies first; this only re-embeds documents whose content changed:
 
 ```
 uv run python -m scripts.ingest
