@@ -69,7 +69,39 @@ flowchart LR
 
 ## Try it
 
-> **TODO (Ramiro):** notes from the manual tests go here.
+Manual checks run before the retirement.
+
+### Locally (docker compose)
+
+Start the stack with `docker compose up --build` and open <http://localhost:8000/docs>.
+
+- **`POST /quotes`:**
+  - A standard shipment (AMBA, 2.5 kg, 20×15×10 cm) costs 12800.00 ARS, 4 days.
+  - The same shipment as urgent costs 19200.00 ARS, 2 days.
+  - A package over 30 billable kg returns 422 `business_rule`.
+- **`GET /quotes/{id}`** returns the stored quote with its 48-hour expiry.
+- **`/ask` and `/agent` need Google credentials.** In docker compose they return 500 (`DefaultCredentialsError`), because the container has no Application Default Credentials. This is a known limitation of the local setup; use Cloud Run for these endpoints.
+
+### On Cloud Run (private service)
+
+Open an authenticated local proxy to the service, then use <http://127.0.0.1:8081/docs>:
+
+```
+gcloud run services proxy quotes-api --region us-central1 --port 8081
+```
+
+- **`/ask`:**
+  - It answers with the policy documents it used as sources.
+  - It replies "No hay información suficiente." when the policies do not cover the question.
+  - It refuses to reveal its prompt.
+- **`/agent`:**
+  - It quotes through the `get_quote` tool and asks for missing data.
+  - It ignores a price imposed by the user.
+  - It answers policy questions and lists `sources_consulted`.
+- **Analytics:** a quote created in `/docs` appears in BigQuery (`quote_events`) about 4 seconds later, with the same id and total.
+- **Private access:** calling the service URL directly, without a token, returns 403.
+
+The infrastructure is retired after verification. These steps can be repeated by recreating it: see [Deploy from scratch](#deploy-from-scratch).
 
 ## Key decisions
 
@@ -168,7 +200,7 @@ In PowerShell use `curl.exe`: plain `curl` is an alias of `Invoke-WebRequest`. L
 
 ### Assistant and agent
 
-Both endpoints call Gemini on Vertex AI (location `global`) with Application Default Credentials (`gcloud auth application-default login`). Index the policies first; this only re-embeds documents whose content changed:
+Both endpoints call Gemini on Vertex AI (location `global`) with Application Default Credentials (`gcloud auth application-default login`). The compose container has no ADC, so there they return 500 `DefaultCredentialsError` (see [Try it](#try-it)); in the manual checks they were exercised on Cloud Run. Index the policies first; this only re-embeds documents whose content changed:
 
 ```
 uv run python -m scripts.ingest
