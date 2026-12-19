@@ -76,7 +76,7 @@ Manual checks run before the retirement.
 
 ### Locally (docker compose)
 
-Start the stack with `docker compose up --build` and open <http://localhost:8000/docs>.
+Start the stack with `docker compose up --build` (recommended: it rebuilds the image from the current code) and open <http://localhost:8000/docs>. The manual checks below were run after `docker compose up -d`, which starts the stack in the background and only builds the image if it does not exist yet.
 
 - **`POST /quotes`:**
   - A standard shipment (AMBA, 2.5 kg, 20×15×10 cm) costs 12800.00 ARS, 4 days.
@@ -108,6 +108,24 @@ gcloud run services proxy quotes-api --region us-central1 --port 8081
 - **Private access:** calling the service URL directly, without a token, returns 403.
 
 The infrastructure is retired after verification. These steps can be repeated by recreating it: see [Deploy from scratch](#deploy-from-scratch).
+
+### Screenshots (historical)
+
+Captured during verification, before the retirement on 2026-12-19. The service is no longer running.
+
+**The API's five endpoints** in Swagger UI:
+
+![Swagger UI listing /health, /quotes, /quotes/{quote_id}, /ask and /agent](docs/guias/02-api-ia/imagenes/01-swagger.webp)
+
+**The agent ignores a price imposed by the user.** It calls `get_quote` and returns 12800.00 ARS, the price computed by the quoting code (the request and the answer are in Spanish, the language of the fictional company):
+
+![POST /agent response on Cloud Run with tools_called get_quote and total 12800.00](docs/guias/02-api-ia/imagenes/04-agente.webp)
+
+**The final pull request,** with the eight required CI checks passing:
+
+![Pull request #6 ready to merge with eight required checks passing](docs/guias/05-retiro/imagenes/01-pr-final.webp)
+
+More screenshots, with notes in Spanish, are in the [illustrated guides](docs/guias/README.md): API and assistant, CI/CD and observability, data processing and retirement.
 
 ## Key decisions
 
@@ -153,7 +171,7 @@ Status values:
 | 5.4 | Daily reconciliation job started by Cloud Scheduler | verified in GCP; 3 missing events republished, scheduler run OK | [5.4](docs/etapas/5.4.md) |
 | B6 | Final README and retirement with Terraform, with a reviewed guide and an inventory that tells a failed query from an empty one | retired in GCP on 2026-12-19; 76 + 1 resources destroyed, final inventory empty; billing check pending | [b6](docs/etapas/b6.md), [guide](docs/etapas/b6-retiro.md) |
 
-Other evidence lives in `docs/evidencia/`: evaluation reports and failure reports for B3, inventories, and the B4 security review.
+Other evidence lives in `docs/evidencia/`: evaluation reports and failure reports for B3, inventories, and the B4 security review. Screenshots of the verified environment are collected in the [illustrated guides](docs/guias/README.md) (in Spanish).
 
 ## Costs
 
