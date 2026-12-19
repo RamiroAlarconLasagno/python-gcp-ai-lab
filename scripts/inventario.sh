@@ -2,6 +2,8 @@
 # scripts/inventario.sh
 # Lista los recursos del laboratorio que pueden generar costo. Solo lee; no cambia nada.
 # Uso (Git Bash): bash scripts/inventario.sh [PROYECTO] [REGION]
+# Todos los comandos llevan --project explícito; no depende del proyecto activo de gcloud.
+# Sale con código 1 si alguna consulta falló (una consulta fallida nunca se ve como vacía).
 set -u
 
 PROJECT="${1:-python-gcp-ai-lab}"
@@ -11,19 +13,46 @@ section() {
   printf '\n== %s ==\n' "$1"
 }
 
-# Corre un comando de listado sin preguntas interactivas; si falla, lo informa y sigue.
+# Consultas que fallaron (permisos, autenticación, red...). Una consulta fallida nunca
+# se muestra como vacía: se informa con su código de salida y el script termina con 1.
+FAILURES=0
+
+# Corre un comando de listado (a gcloud le agrega --quiet). Distingue tres casos:
+#   falló     -> "CONSULTA FALLIDA (código N)", el comando y su salida de error;
+#   vacío     -> "(sin recursos)" (gcloud solo dice "Listed 0 items." en stderr);
+#   con datos -> la salida tal cual.
 run() {
-  "$@" --quiet 2>&1 || echo "(no se pudo listar)"
+  local out status
+  if [ "$1" = "gcloud" ]; then
+    out="$("$@" --quiet 2>&1)"
+  else
+    out="$("$@" 2>&1)"
+  fi
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    FAILURES=$((FAILURES + 1))
+    printf 'CONSULTA FALLIDA (código %s): %s\n%s\n' "$status" "$*" "$out"
+    return 1
+  fi
+  out="$(grep -v '^Listed 0 items\.$' <<<"$out")"
+  if [ -z "${out//[[:space:]]/}" ]; then
+    echo "(sin recursos)"
+  else
+    printf '%s\n' "$out"
+  fi
 }
 
-# APIs habilitadas, consultadas una sola vez. Si una API está apagada, no puede haber
-# recursos de ese tipo: se informa y se salta la sección.
-ENABLED_APIS="$(gcloud services list --enabled --project "$PROJECT" --format="value(config.name)" 2>/dev/null)"
-if [ -z "$ENABLED_APIS" ]; then
-  echo "No se pudieron listar las APIs habilitadas de ${PROJECT} (¿sesión de gcloud vencida?)." >&2
+# APIs habilitadas, consultadas una sola vez. Si la consulta falla, no se puede saber
+# nada del proyecto: se muestra el error y se termina.
+ENABLED_APIS="$(gcloud services list --enabled --project "$PROJECT" --format="value(config.name)" --quiet 2>&1)"
+status=$?
+if [ "$status" -ne 0 ] || [ -z "$ENABLED_APIS" ]; then
+  echo "CONSULTA FALLIDA (código ${status}): gcloud services list --enabled --project ${PROJECT}" >&2
+  echo "$ENABLED_APIS" >&2
   exit 1
 fi
 
+# Si una API está apagada, no puede haber recursos de ese tipo: se informa y se salta.
 api_on() {
   if grep -qx "$1" <<<"$ENABLED_APIS"; then
     return 0
@@ -47,12 +76,23 @@ api_on sqladmin.googleapis.com && run gcloud sql instances list --project "$PROJ
   --format="table(name,databaseVersion,region,settings.tier,state,settings.userLabels.lab)"
 
 section "Cloud SQL: backups"
-api_on sqladmin.googleapis.com &&
-for instance in $(gcloud sql instances list --project "$PROJECT" --format="value(name)" 2>/dev/null); do
-  echo "-- ${instance}"
-  run gcloud sql backups list --instance "$instance" --project "$PROJECT" \
-    --format="table(id,windowStartTime,type,status)"
-done
+if api_on sqladmin.googleapis.com; then
+  instances="$(gcloud sql instances list --project "$PROJECT" --format="value(name)" --quiet 2>&1)"
+  status=$?
+  [ "$status" -eq 0 ] && instances="$(grep -v '^Listed 0 items\.$' <<<"$instances")"
+  if [ "$status" -ne 0 ]; then
+    FAILURES=$((FAILURES + 1))
+    printf 'CONSULTA FALLIDA (código %s): gcloud sql instances list\n%s\n' "$status" "$instances"
+  elif [ -z "$instances" ]; then
+    echo "(sin instancias: no puede haber backups)"
+  else
+    for instance in $instances; do
+      echo "-- ${instance}"
+      run gcloud sql backups list --instance "$instance" --project "$PROJECT" \
+        --format="table(id,windowStartTime,type,status)"
+    done
+  fi
+fi
 
 section "GKE: clusters"
 api_on container.googleapis.com && run gcloud container clusters list --project "$PROJECT" --format="table(name,location,status)"
@@ -69,8 +109,20 @@ api_on artifactregistry.googleapis.com && run gcloud artifacts repositories list
   --format="table(name.basename(),format,location,sizeBytes,labels.lab)"
 
 section "Artifact Registry: imágenes del repo quotes"
-api_on artifactregistry.googleapis.com && run gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT}/quotes" \
-  --include-tags --format="table(package.basename(),tags,createTime.date())"
+if api_on artifactregistry.googleapis.com; then
+  repos="$(gcloud artifacts repositories list --project "$PROJECT" --location "$REGION" --format="value(name.basename())" --quiet 2>&1)"
+  status=$?
+  [ "$status" -eq 0 ] && repos="$(grep -v '^Listed 0 items\.$' <<<"$repos")"
+  if [ "$status" -ne 0 ]; then
+    FAILURES=$((FAILURES + 1))
+    printf 'CONSULTA FALLIDA (código %s): gcloud artifacts repositories list\n%s\n' "$status" "$repos"
+  elif ! grep -qx "quotes" <<<"$repos"; then
+    echo "(el repositorio quotes no existe: sin imágenes)"
+  else
+    run gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT}/quotes" --project "$PROJECT" \
+      --include-tags --format="table(package.basename(),tags,createTime.date())"
+  fi
+fi
 
 section "Secret Manager: secretos"
 api_on secretmanager.googleapis.com && run gcloud secrets list --project "$PROJECT" --format="table(name.basename(),createTime.date(),labels.lab)"
@@ -90,7 +142,7 @@ api_on cloudscheduler.googleapis.com && run gcloud scheduler jobs list --project
   --location "$REGION" --format="table(name.basename(),schedule,timeZone,state)"
 
 section "BigQuery: datasets"
-api_on bigquery.googleapis.com && { bq ls --project_id "$PROJECT" 2>&1 || echo "(no se pudo listar)"; }
+api_on bigquery.googleapis.com && run bq ls --project_id "$PROJECT"
 
 section "Workload Identity: pools"
 api_on iam.googleapis.com && run gcloud iam workload-identity-pools list --location global --project "$PROJECT" \
@@ -101,3 +153,10 @@ if api_on compute.googleapis.com; then
   run gcloud compute addresses list --project "$PROJECT" --format="table(name,address,region,status)"
   run gcloud compute forwarding-rules list --project "$PROJECT" --format="table(name,region,IPAddress)"
 fi
+
+section "Resultado"
+if [ "$FAILURES" -gt 0 ]; then
+  echo "${FAILURES} consulta(s) fallida(s): este inventario NO está completo. Revisar los errores de arriba."
+  exit 1
+fi
+echo "Todas las consultas respondieron (las vacías dicen \"(sin recursos)\")."

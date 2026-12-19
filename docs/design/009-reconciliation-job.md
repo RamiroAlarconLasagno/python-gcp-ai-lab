@@ -1,7 +1,7 @@
 <!-- docs/design/009-reconciliation-job.md -->
 # ND-009: Daily reconciliation between Cloud SQL and BigQuery (stage 5.4)
 
-- **Status:** accepted (a to e approved by Ramiro on 2026-12-18); implemented, not yet applied
+- **Status:** accepted (a to e approved by Ramiro on 2026-12-18); implemented and verified in GCP on 2026-12-18
 - **Date:** 2026-12-18
 - **Related:** ND-008 (quote events)
 
@@ -149,6 +149,19 @@ Expected plan: **`Plan: 13 to add, 0 to change, 0 to destroy.`**
 Changes outside Terraform:
 - `deploy.yml` adds `quotes-reconcile` to the loop that updates job images. See the lesson in ND-008: deploying infrastructure is not deploying code.
 - A new runtime dependency (below).
+
+## Verification in GCP (2026-12-18)
+
+- **Plan:** `13 to add, 0 to change, 0 to destroy`.
+- **CD:** the merge deployed the API and all three jobs, including `quotes-reconcile`, with the same image. The new job was added to `deploy.yml` for exactly this reason.
+- **Dry run:** `sql_count = 5`, `bq_count = 4`, `missing_count = 3`, and nothing published.
+- **Real run:** `republished = 3`, `failed = 0`. Each of the 3 ids then had exactly one row in `quote_events`.
+- **Second run:** `missing_count = 0`.
+- **Cloud Scheduler:** a forced run (`gcloud scheduler jobs run`) started an execution as `quotes-scheduler`, with no overrides. It exited with code 0 and found `missing_count = 0`. This confirms that `roles/run.invoker` on the job is enough, together with the OAuth token.
+- **`bq_count` larger than `sql_count` (7 against 5):** BigQuery also holds the hand-published test events, whose ids are not in Cloud SQL. The one-way comparison ignores them, as designed (see f).
+- **Limits of the evidence:**
+  - The final apply output and the per-id write logs of the function were not kept; the BigQuery queries confirm the recovery.
+  - The design expected 2 gaps and the run found 3. The origin of only one of them was traced.
 
 ## New concepts
 
