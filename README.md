@@ -7,7 +7,10 @@ The goal is not a product. It is a small but complete system, built one stage at
 - design notes (`docs/design/`) explain each decision and the alternatives;
 - stage records (`docs/etapas/`, in Spanish) keep the commands, the expected and actual outputs, and the incidents.
 
-**Status: the cloud infrastructure has been retired (stage B6).** Everything ran on Google Cloud in `us-central1` while it was being verified, then it was destroyed with Terraform to stop billing. The code, the Terraform and the evidence stay in this repository; [Deploy from scratch](#deploy-from-scratch) recreates the whole environment.
+**Status: infrastructure retired on 2026-12-19 (stage B6).**
+- Everything ran on Google Cloud in `us-central1` while it was being verified.
+- Then Terraform destroyed it to stop billing: 76 resources plus the state bucket. A final inventory found no resources left.
+- The code, the Terraform and the evidence stay in this repository. [Deploy from scratch](#deploy-from-scratch) recreates the whole environment, including the lessons from the retirement.
 
 ## Architecture
 
@@ -124,7 +127,7 @@ Accepted complexity, and when it could go away, is logged in [docs/design/comple
 
 Status values:
 - **local:** works on this machine;
-- **verified in GCP** or **verified on GitHub:** checked in the real environment, with the evidence in the stage record.
+- **verified in GCP** or **verified on GitHub:** checked in the real environment, with the evidence in the stage record. The GCP resources no longer exist (retired in B6); the records keep the evidence.
 
 | Stage | What | Status | Record |
 |---|---|---|---|
@@ -148,7 +151,7 @@ Status values:
 | 5.1 | BigQuery batch load: synthetic CSV, validation with rejected rows, known-result queries | verified in GCP; query matches local values, dry run 33,170 bytes | [5.1](docs/etapas/5.1.md) |
 | 5.2 | `quote.created` on Pub/Sub, 2nd gen function writing to BigQuery idempotently | verified in GCP; duplicate event and failure with retry | [5.2](docs/etapas/5.2.md) |
 | 5.4 | Daily reconciliation job started by Cloud Scheduler | verified in GCP; 3 missing events republished, scheduler run OK | [5.4](docs/etapas/5.4.md) |
-| B6 | Retirement with Terraform | see the retirement guide | [b6-retiro](docs/etapas/b6-retiro.md) |
+| B6 | Final README and retirement with Terraform, with a reviewed guide and an inventory that tells a failed query from an empty one | retired in GCP on 2026-12-19; 76 + 1 resources destroyed, final inventory empty; billing check pending | [b6](docs/etapas/b6.md), [guide](docs/etapas/b6-retiro.md) |
 
 Other evidence lives in `docs/evidencia/`: evaluation reports and failure reports for B3, inventories, and the B4 security review.
 
@@ -157,7 +160,8 @@ Other evidence lives in `docs/evidencia/`: evaluation reports and failure report
 - **Cloud SQL dominated the bill.** It bills while it exists, even when idle: about US$0.55 per day (`db-f1-micro`, 10 GiB SSD, public IP).
 - **Everything else stayed within free tiers** at lab traffic, according to the pricing pages checked at each stage: Cloud Run (service, jobs and function), Pub/Sub, BigQuery queries and loads, Cloud Build, Eventarc and Cloud Scheduler (3 free jobs per billing account).
 - **Gemini:** one full evaluation run cost an estimated US$0.02 (`gemini-3.1-flash-lite`) and US$0.35 (`gemini-3.5-flash`).
-- **Actual total:** _to be filled in from the billing report after retirement._
+- **After the retirement (2026-12-19):** the only remaining charge is the objects in Cloud Storage soft delete: cents, for about 7 days, after which they expire on their own.
+- **Actual total:** _to be filled in from the billing report once the full days after the retirement have been billed._
 
 Details, sources and dates: [docs/costos-y-retiro.md](docs/costos-y-retiro.md).
 
@@ -268,7 +272,8 @@ Remove-Item Env:TF_VAR_alert_email
 - **Alert policy, `Error 404: Cannot find metric(s) ... logging.googleapis.com/user/quotes-api-5xx`.** A new log-based metric takes up to 10 minutes to become visible to Cloud Monitoring. Wait, run a new `plan` (it should show `1 to add`) and `apply`.
 - **Eventarc trigger, Pub/Sub or Cloud Scheduler errors right after their APIs are enabled.** Their service agents take a few minutes to propagate. Wait, run a new `plan` and `apply`.
 - **Cloud SQL** takes several minutes to create, and the function a few more, because Cloud Build builds its container.
-- **The function's build reads its source** from a Google-managed bucket (`gcf-v2-sources-<project number>-<region>`). The build account's access is granted in Terraform with an IAM condition limited to that bucket (ND-008). The bucket is created on the first deployment and Terraform does not delete it.
+- **The function's build reads its source** from a Google-managed bucket (`gcf-v2-sources-<project number>-<region>`). The build account's access is granted in Terraform with an IAM condition limited to that bucket (ND-008). The bucket is created on the first deployment and Terraform does not delete it: delete it by hand when retiring (see below).
+- **`429` from a Google API during a large `plan` or `apply`** (it happened with Cloud Resource Manager during the retirement). Wait a few minutes and repeat with `-parallelism=2` (the default is 10): it is slower but stays under the limit.
 
 **Continuous deployment (after the first apply):**
 1. **Secrets.** In GitHub, under Settings → Secrets and variables → Actions:
@@ -291,6 +296,11 @@ curl.exe -H "Authorization: Bearer $(gcloud auth print-identity-token)" <service
 ### Retire
 
 Follow [docs/etapas/b6-retiro.md](docs/etapas/b6-retiro.md). It covers the before inventory, `terraform destroy` with a saved and reviewed plan, the Google-managed buckets Terraform does not delete, the bootstrap bucket last, the after inventory and the billing check.
+
+Lessons from the retirement of 2026-12-19 ([b6](docs/etapas/b6.md)):
+- **Run the `infra/` destroy with `-parallelism=2`.** The first plan, with the default parallelism, stopped with a `429` from Cloud Resource Manager. The plan and apply with `-parallelism=2` destroyed all 76 resources.
+- **Delete `gcf-v2-sources-<project number>-<region>` by hand,** after the `infra/` destroy and before the bootstrap. It is outside Terraform, so the destroy leaves it behind. First check the project number in its name and that it only holds the function's source.
+- **Destroy the bootstrap state bucket last,** only after an inventory shows that nothing else is left.
 
 ## Tests
 

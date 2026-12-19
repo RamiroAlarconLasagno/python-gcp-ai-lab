@@ -3,6 +3,8 @@
 
 Lo corre Ramiro, en PowerShell, desde la raíz del repo, con Avast activo. Claude no ejecuta nada que llame a Google. Los pasos van en orden: no saltear ninguno.
 
+**Ejecutado el 2026-12-19.** Resultado de cada paso, incidentes y lecciones: [b6.md](b6.md).
+
 **Proyecto:** todos los comandos llevan `--project python-gcp-ai-lab` (o lo toman de Terraform, que tiene el proyecto fijo en `infra/variables.tf`). El proyecto activo de `gcloud` no influye.
 
 **Paradas obligatorias** (marcadas 🛑 en el guion): no seguir sin revisar la salida.
@@ -136,6 +138,8 @@ terraform -chdir=infra plan -destroy -var "image=unused" -out $planFile
 4. Si no se encuentra la explicación: no seguir. Pegar `$state | Sort-Object` y el resumen del plan.
 
 El número del plan tiene que ser igual a `$state.Count`.
+
+**Si el plan se corta con un `429`** (por ejemplo, de Cloud Resource Manager): esperar unos 5 minutos y repetir el plan con `-parallelism=2`, y usar lo mismo en el `apply` de 3c (`terraform -chdir=infra apply -parallelism=2 $planFile`). Fue lo que pasó en el retiro del 2026-12-19.
 
 ### 3b. Revisar el plan
 

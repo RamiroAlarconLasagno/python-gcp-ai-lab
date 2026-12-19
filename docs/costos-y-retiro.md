@@ -1,7 +1,9 @@
 <!-- docs/costos-y-retiro.md -->
 # Costos y retiro de la infraestructura
 
-La infraestructura en GCP vive del **25 al 30 de noviembre de 2026** y se retira en el bloque B6. Ciclo: desplegar → verificar → documentar → retirar.
+El plan preveía la infraestructura en GCP del **25 al 30 de noviembre de 2026**. Se usó también en los bloques B4 y B5 (diciembre) y se **retiró el 2026-12-19** en el bloque B6. Ciclo: desplegar → verificar → documentar → retirar.
+
+**Estado actual: infraestructura retirada.** Lo único que todavía cobra son los objetos en borrado recuperable: centavos, durante unos 7 días. Ver [Retiro (bloque B6)](#retiro-bloque-b6).
 
 ## Qué cobra aunque la app esté detenida
 
@@ -77,7 +79,7 @@ Fuente: páginas oficiales de precios de Cloud Scheduler y Cloud Run, consultada
 | Republicaciones en Pub/Sub | No | Ver la sección anterior. | Solo los eventos faltantes: gratis. |
 | Cuentas `quotes-reconcile` y `quotes-scheduler` | No | IAM no tiene costo. | — |
 
-## Cómo se retira (bloque B6)
+## Retiro (bloque B6)
 
 El guion completo, paso a paso, está en [etapas/b6-retiro.md](etapas/b6-retiro.md):
 - inventario de «antes»;
@@ -86,7 +88,24 @@ El guion completo, paso a paso, está en [etapas/b6-retiro.md](etapas/b6-retiro.
 - destrucción del bootstrap;
 - inventario de «después»;
 - facturación;
-- revocación opcional de credenciales;
+- credenciales locales: revocar no se recomienda;
 - la alternativa de cerrar el proyecto completo.
+
+**Resultado (2026-12-19)**, detallado en [etapas/b6.md](etapas/b6.md):
+- `infra/`: 76 recursos destruidos con `-parallelism=2`, después de un 429 de Cloud Resource Manager en el primer plan;
+- el bucket `gcf-v2-sources-<PROJECT_NUMBER>-us-central1`, fuera de Terraform, borrado a mano;
+- bootstrap: 1 recurso destruido (el bucket del estado);
+- inventario final: `código: 0`, sin consultas fallidas y sin recursos.
+
+**Qué queda y su costo:**
+
+| Qué queda | Cobra | Nota |
+|---|---|---|
+| Proyecto `python-gcp-ai-lab` | No | No se cerró. |
+| APIs habilitadas | No | `disable_on_destroy = false`. |
+| Objetos en borrado recuperable de los buckets borrados | Sí, centavos | Unos 7 días; vencen solos. |
+| Agentes de servicio y logs ya ingeridos | No | Los crea Google; los logs vencen con su retención. |
+
+**Facturación:** pendiente de revisar en los días completos posteriores al retiro (paso 8 del guion). El total real se anotará en el README.
 
 Nota: un nombre de instancia de Cloud SQL borrada no se puede reutilizar durante un tiempo; por eso el nombre lleva un sufijo aleatorio (`random_id`) y un `apply` posterior crea otro nombre. Lo mismo pasa con el pool de Workload Identity (30 días).
